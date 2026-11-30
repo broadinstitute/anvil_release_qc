@@ -117,7 +117,9 @@ task tdr_qc {
         printf '%s' "${WS%%/*}" > workspace_namespace.txt
         printf '%s' "${WS#*/}"  > workspace_name.txt
 
-        cat detailed_log.txt  # surface the full log in the Cromwell task stdout
+        # Surface the full log in the Cromwell task stderr (where pyops-based workflows log too), so
+        # operators check one place. The detailed_log.txt output file is unchanged.
+        cat detailed_log.txt >&2
     >>>
 
     runtime {
