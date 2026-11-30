@@ -50,10 +50,14 @@ branch. It pushes `:<version>-<branch>-<short commit>` (never the release tag) a
 reference in the run summary — paste it into the workflow's `docker` input in Terra. From the command line:
 `gh workflow run publish-image.yml --ref <branch>`. (The button appears once the workflow is on `dev`.)
 
-**CI credentials:** the workflow authenticates as
-`ops-artifact-registry-svc@operations-portal-427515.iam.gserviceaccount.com` (project-level
-`roles/artifactregistry.writer`) using its JSON key in the repository secret
-**`OPS_ARTIFACT_REGISTRY_SVC_ACCOUNT`** — the same pattern as `ops-terra-utils`.
+**CI settings** (GitHub → Settings → Secrets and variables → Actions):
+- **Secret `OPS_ARTIFACT_REGISTRY_SVC_ACCOUNT`** — the JSON key of
+  `ops-artifact-registry-svc@operations-portal-427515.iam.gserviceaccount.com` (project-level
+  `roles/artifactregistry.writer`), the same pattern as `ops-terra-utils`.
+- **Variables** (not secrets, so the image reference isn't masked as `***` in the run summary):
+  `ARTIFACT_REPO` = `us-central1-docker.pkg.dev/operations-portal-427515/anvil-qc` and
+  `GCP_PROJECT_ID` = `operations-portal-427515`. If the registry ever moves, also update the image path
+  in the WDL `docker` defaults, the `*.inputs.example.json` files and `scripts/publish-image.sh`.
 
 **Manual fallback** (e.g. CI unavailable) — builds and pushes from your machine, tag defaulting to the
 `pyproject.toml` version:

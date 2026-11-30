@@ -11,6 +11,12 @@
 #
 # Auth: the ops-artifact-registry-svc service account key, stored as the repository secret
 # OPS_ARTIFACT_REGISTRY_SVC_ACCOUNT (same pattern as ops-terra-utils).
+#
+# Registry location: repository VARIABLES (Settings -> Secrets and variables -> Actions -> Variables),
+# not secrets, so the image reference isn't masked as *** in the logs and run summary:
+#   ARTIFACT_REPO   full registry path, e.g. us-central1-docker.pkg.dev/operations-portal-427515/anvil-qc
+#   GCP_PROJECT_ID  the Google Cloud project that holds it, e.g. operations-portal-427515
+# Keep ARTIFACT_REPO in step with the image path in the WDL `docker` defaults.
 name: Publish image
 
 on:
@@ -26,12 +32,23 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  IMAGE: us-central1-docker.pkg.dev/operations-portal-427515/anvil-qc/anvil-release-qc
+  ARTIFACT_REPO: ${{ vars.ARTIFACT_REPO }}
+  GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+  IMAGE: ${{ vars.ARTIFACT_REPO }}/anvil-release-qc
 
 jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
+      - name: Check repository variables
+        run: |
+          set -euo pipefail
+          if [[ -z "$ARTIFACT_REPO" || -z "$GCP_PROJECT_ID" ]]; then
+            echo "::error::Set the ARTIFACT_REPO and GCP_PROJECT_ID repository variables (Settings -> Secrets and variables -> Actions -> Variables)."
+            exit 1
+          fi
+          echo "Publishing to ${IMAGE} (project ${GCP_PROJECT_ID})"
+
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0 # need tags to tell whether this version is already released
@@ -78,10 +95,13 @@ jobs:
       - name: Set up gcloud
         if: steps.tags.outputs.publish == 'true'
         uses: google-github-actions/setup-gcloud@v2
+        with:
+          project_id: ${{ vars.GCP_PROJECT_ID }}
 
       - name: Configure Docker for Artifact Registry
         if: steps.tags.outputs.publish == 'true'
-        run: gcloud auth configure-docker us-central1-docker.pkg.dev --quiet
+        # The registry host is the first part of ARTIFACT_REPO (e.g. us-central1-docker.pkg.dev).
+        run: gcloud auth configure-docker "${ARTIFACT_REPO%%/*}" --quiet
 
       - name: Set up Docker Buildx
         if: steps.tags.outputs.publish == 'true'

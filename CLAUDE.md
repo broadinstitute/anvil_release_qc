@@ -282,8 +282,8 @@ installed metadata). Bump it in the PR with `scripts/bump-version.sh major|minor
 rewrites the WDL `docker` defaults and the `*.inputs.example.json` image tags. The PR check
 (`.github/workflows/check-version.yml`) requires a higher, unreleased version whenever shipped files
 change; on merge to `dev`, `.github/workflows/publish-image.yml` builds/pushes `:<version>` +
-`:sha-<commit>` (service-account key secret `OPS_ARTIFACT_REGISTRY_SVC_ACCOUNT`) and creates the `v<version>`
-release. Production `*.inputs.json` must **not** set `docker` (Terra uses the WDL default). A manual run
+`:sha-<commit>` (service-account key secret `OPS_ARTIFACT_REGISTRY_SVC_ACCOUNT`; registry from the repository
+variables `ARTIFACT_REPO` / `GCP_PROJECT_ID`) and creates the `v<version>` release. Production `*.inputs.json` must **not** set `docker` (Terra uses the WDL default). A manual run
 of the publish workflow on another branch pushes a test tag `<version>-<branch>-<sha>`. See
 [`wdl/README.md`](wdl/README.md) §1.
 
