@@ -47,8 +47,8 @@ from anvil_release_qc.bigquery import (
     snapshot_data_volume,
 )
 from anvil_release_qc.clients.azul import AzulClient
-from anvil_release_qc.clients.firecloud import FirecloudClient, import_job_id
-from anvil_release_qc.clients.rawls import RawlsClient, workspace_auth_domains
+from anvil_release_qc.clients.firecloud import import_job_id, submit_import_job, wait_for_import
+from anvil_release_qc.clients.rawls import workspace_auth_domains
 from anvil_release_qc.clients.tdr import (
     EXPORT_GS_PATHS,
     SNAPSHOT_INCLUDE,
@@ -118,9 +118,7 @@ def _delete_workspace(workspace: TerraWorkspace) -> None:
     logger.info("QC passed with no validation errors; deleted workspace %s.", ref)
 
 
-def _create_workspace_resilient(
-    rawls: RawlsClient, workspace: TerraWorkspace, *, description: str
-) -> None:
+def _create_workspace_resilient(workspace: TerraWorkspace, *, description: str) -> None:
     """Create the destination workspace, tolerating a slow/uncertain createWorkspace.
 
     Rawls createWorkspace can be slow under concurrent load, so the POST may either time out client-side
@@ -140,7 +138,14 @@ def _create_workspace_resilient(
     """
     namespace, name = workspace.billing_project, workspace.workspace_name
     try:
-        rawls.create_workspace(namespace, name, description=description)
+        # Empty auth domain (the import applies it). Enhanced bucket logging on: the bucket may receive
+        # controlled-access data once the import applies the auth domain, after creation. Sent straight
+        # to Rawls (Orchestration would only pass it through).
+        workspace.create_workspace(
+            attributes={"description": description},
+            enhanced_bucket_logging=True,
+            direct_to_rawls=True,
+        )
         return
     except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc:
         create_exc = exc
@@ -318,7 +323,6 @@ def _create_import_and_qc(
 
     # Rawls: create the destination workspace (empty auth domain; the import applies it).
     ws_name = workspace_name(name, infix=infix)
-    rawls = RawlsClient(tier.url("rawls"), google_token, timeout=RAWLS_TIMEOUT)
     workspace = make_terra_workspace(
         tier, google_token, tier.terra_billing_project, ws_name, timeout=RAWLS_TIMEOUT
     )
@@ -326,20 +330,18 @@ def _create_import_and_qc(
     try:
         with stage_timer("workspace_create", durations):
             _create_workspace_resilient(
-                rawls,
                 workspace,
                 description=description,
             )
         # Stable, greppable marker for the created workspace, logged BEFORE the import so it is present
         # even if the import later fails (the workspace is retained then). The WDL parses it into the
-        # workspace_namespace/workspace_name data-table columns -- for a later `compare`, cross-operator
-        # discovery/access of another operator's run, or (bulk) cleanup. namespace + name are both from
+        # workspace_namespace/workspace_name data-table columns -- for investigating a retained workspace,
+        # cross-operator discovery/access of another operator's run, or (bulk) cleanup. namespace + name are both from
         # [A-Za-z0-9_-] (no spaces/slashes), so the single '/' splits them cleanly.
         logger.info("QC workspace: %s/%s", tier.terra_billing_project, ws_name)
 
-        # Firecloud: import and wait for the job to succeed. Dev Terra can be slow (createWorkspace
-        # alone took ~20s); give the import submit/polls headroom.
-        firecloud = FirecloudClient(tier.url("firecloud"), google_token, timeout=180)
+        # Firecloud: import and wait for the job to succeed, on the same toolkit workspace (Firecloud
+        # Orchestration host; its RAWLS_TIMEOUT per-request timeout gives the import submit/polls headroom).
         # Verify the signed URL is delivered only to this tier's import service, and is from the
         # expected source, before handing it over -- defense against a controlled signed URL reaching a
         # wrong/dev destination (a Federal DMI). See safety.verify_pfb_handoff.
@@ -347,25 +349,24 @@ def _create_import_and_qc(
             signed_url,
             tier_name=tier.name,
             expected_firecloud_host=urlsplit(SERVICE_URLS[tier.name]["firecloud"]).netloc,
-            destination_host=urlsplit(firecloud.base_url).netloc,
+            destination_host=urlsplit(workspace.terra_link).netloc,
             allowed_prefixes=allowed_prefixes,
         )
         with stage_timer("import", durations):
-            submit = firecloud.submit_import_job(
-                tier.terra_billing_project,
-                ws_name,
+            submit = submit_import_job(
+                workspace,
                 signed_url,
                 filetype=filetype,
                 options=import_options,
             )
             job_id = import_job_id(submit)
             logger.info("Import job submitted: %s", job_id)
-            firecloud.wait_for_import(tier.terra_billing_project, ws_name, job_id)
+            wait_for_import(workspace, job_id)
 
         logger.info("Export/import complete. Workspace: %s/%s", tier.terra_billing_project, ws_name)
 
         # QC: compare the AW data tables to the TDR snapshot (T1-T2) and verify the auth domain. (QC is
-        # not a timed stage -- quick, not a user-experienced delay, like the `compare` command.)
+        # not a timed stage -- quick, not a user-experienced delay.)
         qc = run_qc_comparison(
             creds=setup.creds,
             tier=tier,

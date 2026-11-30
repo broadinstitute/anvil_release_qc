@@ -77,7 +77,7 @@ class TierConfig(BaseModel):
     billing_google_project_id: Optional[str] = None
     # The existing shared QC workspace (e.g. anvil-data-qc-shared) that qc-batch-runner submits into.
     # Optional here -- only the batch runner needs it (and it also accepts a CLI override); the ade-qc/
-    # tdr-qc/compare/compare-ingest commands do not use it.
+    # tdr-qc commands do not use it.
     qc_workspace_name: Optional[str] = None
     # The Azul OAuth client id a token must carry as `azp`. Optional: auto-discovered from Azul's
     # served Swagger initializer when unset (so prod's id need not be hardcoded).
@@ -140,8 +140,8 @@ def resolve_tier(
     """Resolve one tier's settings: CLI value > config file > built-in tier default.
 
     Raises ``ValueError`` when a field in ``require`` has no source (e.g. a dev run that names neither
-    flag nor config value -- dev has no built-in defaults). Commands pass only what they use: ``compare``
-    needs just ``billing_google_project_id``; ``azul-login`` needs neither.
+    flag nor config value -- dev has no built-in defaults). Commands pass only what they use: the batch
+    runner needs just ``terra_billing_project``; ``azul-login`` needs neither.
     """
     name = tier_name or (config.default_tier if config else DEFAULT_TIER)
     if name not in SERVICE_URLS:

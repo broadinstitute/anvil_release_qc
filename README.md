@@ -54,10 +54,8 @@ The operations, one per concern (two routes for the release export):
 
 | Command | Verifies | Pipeline hop | Typically run by |
 |---|---|---|---|
-| **`compare-ingest`** | every submitter table was ingested into TDR with the same row count | ADSW → TDR | Operations (ingestion) |
 | **`ade-qc`** | a snapshot exports/imports into a new Analysis Workspace via the **ADE/Azul** export, then that workspace matches the snapshot (tables, rows, columns, auth domain) | TDR → ADE → AW | Operations / data QA |
 | **`tdr-qc`** | the same end result via a **direct TDR export** (no ADE/Azul) — for very large datasets that fail ADE export | TDR → AW | Operations / data QA |
-| **`compare`** | an existing Analysis Workspace still matches its snapshot (no re-import) | AW ↔ TDR | Data QA |
 
 All runs are **open-access only** by default — a fail-closed safety gate blocks anything else (see
 [Security model](#security-model)).
@@ -110,16 +108,6 @@ already grant access to the controlled data.
 
 ### The common commands
 
-**Ingestion QC — did the submitter's data make it into TDR?** (the most common day-to-day check)
-
-```bash
-anvil-release-qc compare-ingest \
-  --submitter-workspace-namespace <billing-project> \
-  --submitter-workspace-name <workspace-name> \
-  --snapshot-id <tdr-snapshot-id> \
-  --tier prod
-```
-
 **Full release QC (ADE/Azul export) — export a snapshot to a new workspace and verify it:**
 
 ```bash
@@ -143,15 +131,6 @@ anvil-release-qc tdr-qc --snapshot-id <tdr-snapshot-id> --tier prod --verify-aut
 #   prints "✓ AUTH VERIFIED — … operating as <you>; snapshot <name> readable and <open|controlled> …"
 ```
 
-**Re-check an existing Analysis Workspace against its snapshot:**
-
-```bash
-anvil-release-qc compare \
-  --snapshot-id <tdr-snapshot-id> \
-  --workspace-namespace <billing-project> --workspace-name <workspace-name> \
-  --tier prod
-```
-
 Every command exits **`0` on PASS** and **non-zero on failure**, so it gates cleanly in scripts and
 workflows.
 
@@ -173,18 +152,26 @@ qc-batch-runner -p ade_qc --table anvil15_qc -s snapshots.tsv --tier prod       
 ### Reading the report
 
 ```
-Ingestion comparison — PASS (5 submitter tables checked, 0 failing)
-  reference (submitter): submitter workspace anvil-datastorage/1000G-high-coverage-2019
-  candidate (TDR):       TDR snapshot BigQuery datarepo-13858a9f.ANVIL_1000G_high_coverage_2019_...
-    OK  participant                rows     3202 -> 3202     OK
-    OK  sample                     rows     3202 -> 3202     OK
+Table comparison — PASS (13 tables compared, 0 failing)
+  reference (TDR): TDR snapshot BigQuery datarepo-xxxxxxxx.ANVIL_<dataset>_<snapshot>
+  candidate (AW):  AW anvil-developer-work/ops-validation-qc_anvil_ade_<snapshot>_<YYYYMMDDHHMM>
+    OK  anvil_activity             rows     1417 -> 1417     cols(ne)    6 -> 8     OK
+    OK  anvil_biosample            rows      589 -> 589      cols(ne)    9 -> 11    OK
     ...
-  out of scope — 15 TDR tables with no submitter counterpart (FSS / system, not checked)
+  excluded — empty TDR tables (expected drop): ['anvil_alignmentactivity', ...]
+  excluded — TDR system tables (TDR-only internals): ['datarepo_row_ids']
+
+Auth-domain check — PASS
+  snapshot (expected): ['AUTH_<...>']
+  workspace (actual):  ['AUTH_<...>']
+
+Overall QC — PASS
 ```
 
 - the first line is the headline **PASS / FAIL**; each table is marked **`OK`** or **`XX`**,
-- **`rows A -> B`** compares the reference (left) to the candidate (right),
-- **"out of scope" / "excluded" / "SKIPPED"** lines list tables intentionally not compared, with the
+- **`rows A -> B`** compares the reference (TDR, left) to the candidate (AW, right); **`cols(ne)`** compares
+  TDR's non-empty column count to the AW's (Terra may add columns, never drop them),
+- **"excluded" / "SKIPPED"** lines list tables intentionally not compared, with the
   reason — `SKIPPED` covers `file_inventory` (never imported) and any table over **350,000 rows** (too
   large for Terra to import); skipped tables never fail the QC. See
   [What it checks](#what-it-checks--and-what-it-doesnt).
@@ -238,12 +225,12 @@ runs also need an Azul token, uploaded by `anvil-release-qc azul-login` to
 
 ## Running in Terra (Docker + WDL)
 
-The same code runs non-interactively in Terra as a **code-only Docker image** driven by four **WDL**
-workflows (`ade-qc`, `tdr-qc`, `compare`, `compare-ingest`). Credentials come from the workspace's runtime service
-account; the per-tier config is a workflow input; each run emits a **`qc_passed`** output you can
-sort/filter to triage failures across many datasets at once — plus per-stage **durations** and snapshot
-**data-volume counts** (tables / rows / values) as columns, populated even on a failed/timed-out run, to
-help characterize Terra Data Table capacity.
+The same code runs non-interactively in Terra as a **code-only Docker image** driven by two **WDL**
+workflows (`ade-qc`, `tdr-qc`). Credentials come from the workspace's runtime service
+account (no config file; billing values are optional inputs with prod defaults); each run emits an
+**`ade_qc_passed`** / **`tdr_qc_passed`** output you can sort/filter to triage failures across many
+datasets at once. Per-stage **durations** and snapshot **data-volume counts** (tables / rows / values)
+are in each run's report, even on a failed/timed-out run, to help characterize Terra Data Table capacity.
 
 → Build → push → run, and the full runtime model: **[`wdl/README.md`](wdl/README.md)**.
 
@@ -252,13 +239,13 @@ help characterize Terra Data Table capacity.
 ```
 anvil_release_qc/
 ├── src/anvil_release_qc/        # the importable package (all logic)
-│   ├── cli.py                #   CLI entrypoint: ade-qc, tdr-qc, compare, compare-ingest, azul-login
+│   ├── cli.py                #   CLI entrypoint: ade-qc, tdr-qc, azul-login
 │   ├── config.py             #   YAML + pydantic config; tier resolution
 │   ├── auth.py, azul_auth.py #   Google ADC + Terra-user resolution (logged); Azul token capture
 │   ├── safety.py             #   the fail-closed safety model (consent gate, signed-URL containment, …)
 │   ├── pipeline.py           #   the wired export/import + QC flow
-│   ├── clients/              #   HTTP clients: azul, rawls (create), firecloud, sam (+ redacting base); `toolkit.py` runs pyops-service-toolkit's TDR/TerraWorkspace under the same token pinning + redaction
-│   └── compare/              #   comparison engine: sources, engine, report, qc, ingest, …
+│   ├── clients/              #   HTTP clients: azul (+ redacting base); `toolkit.py` runs pyops-service-toolkit's TDR / TerraWorkspace / Terra (Sam) under the same token pinning + redaction; `firecloud.py` (import job), `rawls.py` (auth-domain helper)
+│   └── compare/              #   comparison engine: sources, engine, report, qc, …
 ├── wdl/                      # Terra/WDL wrappers + deploy guide (README.md)
 ├── docs/                     # architecture, service registry, flows, comparison, risks
 ├── scripts/                  # git-secrets setup, HAR scrubbing
@@ -299,6 +286,6 @@ ruff check . && ruff format --check .   # lint + format
 
 ## Status & license
 
-Validated end-to-end against **production** for **open-access and controlled-access** datasets — the full
-`ADSW → TDR → ADE → AW` pipeline is under automated QC. Controlled-access is security-team approved and
+Validated end-to-end against **production** for **open-access and controlled-access** datasets — the
+`TDR → ADE → AW` release export (and the direct `TDR → AW` export) is under automated QC. Controlled-access is security-team approved and
 enabled by a default-off opt-in (see [Security model](#security-model)). Licensed under [`LICENSE`](LICENSE).

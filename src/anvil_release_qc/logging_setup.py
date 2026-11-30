@@ -31,6 +31,10 @@ def setup_logging(
     logger = logging.getLogger(LOGGER_NAME)
     logger.setLevel(logging.DEBUG if verbose else logging.INFO)
     logger.handlers.clear()
+    # The handlers below are the only output: don't also propagate to a root handler (one installed by
+    # a dependency's or the runtime's logging.basicConfig re-emits every line as
+    # "INFO:anvil_release_qc:...", which duplicated the QC report in the WDL's extracted report).
+    logger.propagate = False
     fmt = logging.Formatter("%(asctime)s %(levelname)s %(message)s")
 
     file_handler = logging.FileHandler(log_file, encoding="utf-8")

@@ -11,8 +11,8 @@ lands in the shared workspace's data-table columns (`<prefix>_qc_passed` / `<pre
 where `<prefix>` is `ade` or `tdr`) exactly as a single interactive run would; the runner reads those to
 classify outcomes and to skip datasets that already passed.
 
-> **Layer, not a fifth QC command.** The four QC operations (`ade-qc`, `tdr-qc`, `compare`,
-> `compare-ingest`) live in the `anvil-release-qc` CLI. `qc-batch-runner` is a deliberately separate CLI a
+> **Layer, not a third QC command.** The two QC operations (`ade-qc`, `tdr-qc`) live in the
+> `anvil-release-qc` CLI. `qc-batch-runner` is a deliberately separate CLI a
 > layer above them — it submits the pipelines' **Terra method configs** via the submissions API rather
 > than calling the pipeline code. See [`README.md`](../README.md) and [`CLAUDE.md`](../CLAUDE.md).
 
@@ -113,7 +113,7 @@ the throttle**, to keep the shared production workspace responsive for researche
 ### 3. Azul-token pacing (`ade_qc` only)
 
 `tdr_qc` needs no Azul token and skips this entirely. For `ade_qc`, before launching a wave the runner
-requires the operator's Azul token to have TTL ≥ **35 min** = `MIN_TOKEN_SECONDS_FOR_RUN` (1800,
+requires the operator's Azul token to have TTL ≥ **15 min** = `MIN_TOKEN_SECONDS_FOR_RUN` (600,
 the pipeline's own minimum) + a **300 s launch→manifest lag buffer**, so the launched workflow still has
 ≥ its own minimum when it reaches the Azul step. The token is read from
 `gs://<azul_token_bucket>/azul_token/<username>.txt` for the operator running the batch (`--azul-token-bucket`,
@@ -127,7 +127,7 @@ If the token is insufficient the runner **pauses new launches but keeps monitori
 - **non-interactive** (`--on-stale-token wait`) → poll every 60 s up to 2 h, then give up
   (`RunnerFatalError`).
 
-Backstop: the pipeline's own ≥30-min check makes a token that lapses anyway a **retryable** "token
+Backstop: the pipeline’s own ≥10-min check makes a token that lapses anyway a **retryable** "token
 expired" (exit 2, empty columns), not a spurious QC failure. v1 gates the whole `ade_qc` batch on a
 token (< 3 % of datasets are open-access); a per-snapshot `public`-flag skip is a later refinement.
 

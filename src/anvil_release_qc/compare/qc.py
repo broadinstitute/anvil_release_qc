@@ -1,8 +1,7 @@
 """Run the QC comparison for one TDR snapshot vs one Analysis Workspace.
 
 Wires the BigQuery (TDR) and Rawls (AW) sources into the engine, and adds the auth-domain check, into
-a single ``QcComparisonResult``. Used by the pipeline (post-import) and the standalone ``compare`` CLI
-command.
+a single ``QcComparisonResult``. Used by the pipeline (post-import QC in ``ade-qc`` / ``tdr-qc``).
 """
 
 from __future__ import annotations
@@ -14,8 +13,7 @@ from google.auth.credentials import Credentials
 from google.cloud import bigquery
 
 from anvil_release_qc.clients.rawls import workspace_auth_domains
-from anvil_release_qc.clients.sam import SamClient
-from anvil_release_qc.clients.toolkit import make_terra_workspace
+from anvil_release_qc.clients.toolkit import make_sam, make_terra_workspace
 from anvil_release_qc.compare.authdomain import AuthDomainResult, check_auth_domain
 from anvil_release_qc.compare.engine import run_comparison
 from anvil_release_qc.compare.profile import ComparisonProfile
@@ -61,8 +59,7 @@ def run_qc_comparison(
     candidate = RawlsWorkspaceSource(workspace)
     tables = run_comparison(reference, candidate, profile)
 
-    sam = SamClient(tier.url("sam"), token_provider)
-    expected = sam.snapshot_auth_domain(snapshot_id)
+    expected = list(make_sam(tier, token_provider).get_snapshot_auth_domain(snapshot_id).json())
     actual = workspace_auth_domains(workspace.get_workspace_info().json())
     auth_domain = check_auth_domain(expected, actual)
 

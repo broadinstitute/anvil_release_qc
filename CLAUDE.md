@@ -4,27 +4,27 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Current state
 
-`anvil-release-qc` is **built and in production use** (deployed image `:0.3.5`; repo now at `0.3.6`,
+`anvil-release-qc` is **built and in production use** (deployed image `:0.3.5`; repo now at `0.3.7`,
 pending publish). The package
 `src/anvil_release_qc/` provides: `config` (tier resolution: CLI flags > optional local YAML > built-in
 prod billing defaults), `auth` (ADC per tier + Sam-resolved Terra user, logged), `azul_auth` (Azul token capture/validation), `logging_setup` + `redaction`
 (structured, secret-redacted request/response logging), `timing` (per-stage durations), `clients/` (base
-+ `tdr`, `azul`, `rawls`, `firecloud`, `sam`), `bigquery` (Azul `dataset_id` resolution + snapshot
++ `toolkit` (pyops `TDR` / `TerraWorkspace` / `Terra` behind `GuardedRunRequest`), `tdr`, `azul`, `rawls`, `firecloud`), `bigquery` (Azul `dataset_id` resolution + snapshot
 **data-volume metrics**), `workspace` (naming), `compare/` (the comparison seams: `sources`, `profile`,
-`engine`, `report`, `authdomain`, `qc`, `ingest`), `safety` (the 4-layer controlled-access defense),
-`pipeline` (the wired flows), and `cli` (Typer: `ade-qc`, `tdr-qc`, `compare`, `compare-ingest`,
-`azul-login`).
+`engine`, `report`, `authdomain`, `qc`), `safety` (the 4-layer controlled-access defense),
+`pipeline` (the wired flows), and `cli` (Typer: `ade-qc`, `tdr-qc`, `azul-login`).
 
-**Four operations — two export routes share one QC tail:**
+**Two operations — two export routes share one QC tail:**
 - **`ade-qc`** — ADE/Azul export: TDR → BigQuery `dataset_id` → Azul PFB manifest → Rawls
   `createWorkspace` → Firecloud `importJob` (`filetype: pfb`) → **QC**.
 - **`tdr-qc`** ([`docs/tdr_export_flow.md`](docs/tdr_export_flow.md)) — a **direct TDR snapshot export**
   (no ADE/Azul; Terra/ADC tokens throughout) → signed `manifest.json` → the **same** import tail
   (`importJob` `filetype: tdrexport`, `tdrSyncPermissions: false`) → the **same** QC — for very large
   datasets that fail ADE export.
-- **`compare`** — re-run the QC on an existing workspace, no import.
-- **`compare-ingest`** — the upstream `ADSW → TDR` ingestion-completeness check (submitter workspace vs
-  TDR snapshot; table presence + exact row-count parity, driven from the submitter side).
+
+The standalone `compare` (re-QC an existing workspace) and `compare-ingest` (`ADSW → TDR` ingestion
+completeness) commands and their WDLs were **removed** (2026-11, v0.3.7) — only the two export flows are
+deployed.
 
 The two export flows share `pipeline._create_import_and_qc` (the import+QC tail). **QC** = AW-vs-snapshot
 table comparison (T1–T2: table parity, row counts, column-count sanity) + auth-domain verification.
@@ -46,21 +46,19 @@ and any TDR table with **> 350,000 rows** (Terra's import limit) — see `compar
 - **Data-volume metrics** (`total_table_count` / `total_row_count` / `total_value_count`) and **per-stage
   durations** (minutes) — computed early and surfaced even on a failed/timed-out import, in the report and
   detailed log (no longer WDL outputs); instruments for the Terra Data Table capacity question (below).
-- **Run metadata as WDL outputs / data-table columns** (v0.3.5) — **run timestamps** (`run_began` /
-  `run_ended`, UTC ISO-8601 to the second; `compare` / `compare-ingest` only) and, for `ade-qc`/`tdr-qc`, the **created
-  workspace** (`workspace_namespace` / `workspace_name`) — so results sort by run time, correlate to a
-  UCSC reindex/fix, and the retained test workspace is findable for a later `compare` / cross-operator
-  access / cleanup.
+- **Created workspace as WDL outputs / data-table columns** (v0.3.5) — the **created workspace**
+  (`workspace_namespace` / `workspace_name`), so the retained test workspace is findable for
+  investigation / cross-operator access / cleanup.
 
-For deployment, a code-only **Docker image** (`Dockerfile`) plus four **womtool-validated WDL** wrappers
-(`wdl/{anvil_data_explorer_qc,tdr_qc,compare,compare_ingest}.wdl`) run the same CLI non-interactively in Terra. Each WDL
+For deployment, a code-only **Docker image** (`Dockerfile`) plus two **womtool-validated WDL** wrappers
+(`wdl/{anvil_data_explorer_qc,tdr_qc}.wdl`) run the same CLI non-interactively in Terra. Each WDL
 has two committed config sets — a safe `*.inputs.example.json` and the portable **production**
 `*.inputs.json` + `*.outputs.json` (secrets abstracted to Terra Workspace Data). See
 [`wdl/README.md`](wdl/README.md).
 
 **Status (through v0.3.1 — deployed and in production use):**
 - ✅ Unit tests pass (`pytest`, mocked HTTP) and `ruff` is clean.
-- ✅ **Open-access** validated end-to-end on **dev and prod** (1000G): `compare` reports QC PASS
+- ✅ **Open-access** validated end-to-end on **dev and prod** (1000G): the QC (then via the since-removed `compare` command) reports PASS
   (12 tables; row + column-count parity; empty TDR tables and `datarepo_row_ids` excluded; auth-domain
   match).
 - ✅ **Controlled-access** validated end-to-end: `ade-qc` against a **real non-empty auth domain**
@@ -74,23 +72,28 @@ access is enforced by Terra/TDR/Azul permissions; the tool logs the Sam-resolved
 - ⚠️ **Terra Data Table import ceiling discovered:** the largest clinical/EHR dataset (17 tables /
   ~13.1M rows / ~142M values) **failed to import** even after ~11h42m — Terra's import service has a ~6 h
   job TTL enforced by a periodic reaper (effective max ~6–12 h), and this dataset exceeds it. The import
-  is transactional (empty tables on failure); the data-volume metrics quantify the scale, and
-  `compare-ingest` (no import) still works for such datasets. See risk **R4** and
+  is transactional (empty tables on failure); the data-volume metrics quantify the scale. (The
+  `compare-ingest` no-import check that covered such datasets has since been removed.) See risk **R4** and
   [`docs/comparison.md`](docs/comparison.md).
 - ⏭️ **Deferred QC depth** (see [`docs/comparison.md`](docs/comparison.md)): full column-name
   comparison, T3 id-set parity, T4 cell-value comparison.
 - ✅ **v0.3.5 (published 2026-11-20):** the Azul **reindexing preflight** (guards `ade-qc` against
   QC'ing an empty/incomplete manifest during a UCSC catalog reindex); **run timestamps** and the
   **created-workspace** namespace/name as WDL outputs / data-table columns (both described above).
-- 🆕 **v0.3.6 (this release, pending publish):** image moved to the `operations-portal-427515` registry;
+- 🆕 **v0.3.6 → v0.3.7 (this release, pending publish):** image moved to the `operations-portal-427515` registry;
   `ade_qc.wdl` renamed **`anvil_data_explorer_qc.wdl`** (workflow `AnvilDataExplorerQc`); QC **skips**
   `file_inventory` and tables over **350,000 rows** (noted in the report, never a failure); workspace names
   start with **`ops-validation-`** (no operator username); the WDLs take **no config file** (optional
   `billing_project` / `billing_google_project_id` inputs, prod defaults) and the `email` /
   `authorized_users` allowlist is removed; the Azul token is no longer an input — each run reads the
   running user's token from `gs://<azul_token_bucket>/azul_token/<username>.txt` (bucket input, default
-  `fc-secure-886bea29-…`), which `azul-login` uploads. Terra method configs must be re-imported after
-  publishing.
+  `fc-secure-886bea29-…`), which `azul-login` uploads. **v0.3.7** adds: the Azul token is rejected only
+  when it expires within **10 min** (was 30; batch-runner gate 15 min), and the QC report is written
+  **once** (the package logger no longer propagates to a root handler; the WDL report extraction stops at
+  the first `Overall QC`); the `compare` / `compare-ingest` commands and WDLs are removed (also from
+  `.dockstore.yml`); Sam, workspace-create (straight to Rawls, enhanced bucket logging) and import-job calls go
+  through pyops-service-toolkit **v12.24.0** (pinned; must be released first). Terra method configs must be
+  re-imported after publishing.
 
 Environment: Python **3.13.14** (pyenv; pinned in `.python-version`), local `.venv`, deps from
 `pyproject.toml` with pinned `requirements.txt` / `requirements-dev.txt` (pip-tools). See the README
@@ -272,7 +275,7 @@ automatic Google/Cloud service-log capture. Mirror the patterns in `drs-test-not
 
 **Comparison-engine seams (deferred build):** a common `TabularDataSource` interface (Rawls +
 BigQuery readers), profile-driven expected-difference handling, and a `populate(strategy) →
-compare(…)` pipeline split — so added flows (TDR→AW direct, ADSW ingestion QC) are additive.
+compare(…)` pipeline split — so added flows (e.g. TDR→AW direct) are additive.
 
 **Process:** discuss design and get **explicit approval before scaffolding** structural code.
 

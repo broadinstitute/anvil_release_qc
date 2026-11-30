@@ -3,9 +3,6 @@
 anvil-release-qc ade-qc --snapshot-id <id> [--tier dev|prod] [--catalog <cat>] [--azul-token-bucket <b>] \
     [--dry-run] [--verify-auth]
 anvil-release-qc tdr-qc --snapshot-id <id> [--tier dev|prod] [--dry-run] [--verify-auth]
-anvil-release-qc compare --snapshot-id <id> --workspace-namespace <ns> --workspace-name <name> [...]
-anvil-release-qc compare-ingest --submitter-workspace-namespace <ns> --submitter-workspace-name <name> \
-    --snapshot-id <id> [--tier dev|prod]
 anvil-release-qc azul-login [--tier dev|prod] [--azul-token-bucket <b>] [--from-curl] [--no-open]
 
 Every command also takes [--billing-project <p>] [--billing-google-project-id <id>] (prod defaults:
@@ -21,7 +18,7 @@ from typing import Optional
 
 import typer
 
-from anvil_release_qc.auth import bearer_token, credentials_for_tier, resolve_tier_identity
+from anvil_release_qc.auth import credentials_for_tier, resolve_tier_identity
 from anvil_release_qc.azul_auth import (
     DEFAULT_AZUL_TOKEN_BUCKET,
     AzulReindexingError,
@@ -32,16 +29,7 @@ from anvil_release_qc.azul_auth import (
     validate_azul_token,
     write_azul_token,
 )
-from anvil_release_qc.bigquery import (
-    BigQueryAccessError,
-    check_bigquery_access,
-    snapshot_data_volume,
-)
-from anvil_release_qc.clients.tdr import SNAPSHOT_INCLUDE, snapshot_bigquery_access
-from anvil_release_qc.clients.toolkit import make_tdr
-from anvil_release_qc.compare.ingest import run_ingest_comparison
-from anvil_release_qc.compare.profile import TDR_SYSTEM_TABLES
-from anvil_release_qc.compare.qc import run_qc_comparison
+from anvil_release_qc.bigquery import BigQueryAccessError
 from anvil_release_qc.config import (
     DEFAULT_BILLING,
     DEFAULT_CONFIG_PATH,
@@ -223,134 +211,6 @@ def tdr_qc(
         result.get("qc_passed") is False
     ):  # absent on dry runs; only a real QC failure exits non-zero
         raise typer.Exit(1)
-
-
-@app.command("compare")
-def compare(
-    snapshot_id: str = typer.Option(
-        ..., "--snapshot-id", "-s", help="TDR snapshot id (the source of truth)."
-    ),
-    workspace_namespace: str = typer.Option(
-        ..., "--workspace-namespace", help="AW namespace (Terra billing project)."
-    ),
-    workspace_name: str = typer.Option(..., "--workspace-name", help="AW workspace name."),
-    tier: Optional[str] = TIER_OPT,
-    config: Optional[Path] = CONFIG_OPT,
-    billing_google_project_id: Optional[str] = BILLING_GOOGLE_PROJECT_OPT,
-) -> None:
-    """Compare an existing AW's data tables to a TDR snapshot (T1-T2 + auth-domain); no import.
-
-    Useful to QC a workspace a prior run created, or to re-run QC without re-importing. Exits non-zero
-    if the comparison fails.
-    """
-    resolved = resolve_settings(
-        config,
-        tier,
-        billing_google_project_id=billing_google_project_id,
-        require=("billing_google_project_id",),  # no workspace is created
-    )
-    creds = credentials_for_tier(resolved)
-    resolve_tier_identity(creds, resolved)
-
-    def google_token() -> str:
-        return bearer_token(creds)
-
-    try:
-        check_bigquery_access(creds, resolved.billing_google_project_id)
-        snapshot = (
-            make_tdr(resolved, google_token)
-            .get_snapshot_info(snapshot_id, info_to_include=SNAPSHOT_INCLUDE)
-            .json()
-        )
-        bq_project, bq_dataset = snapshot_bigquery_access(snapshot)
-        volume = snapshot_data_volume(
-            creds,
-            bq_project,
-            bq_dataset,
-            resolved.billing_google_project_id,
-            ignore_tables=TDR_SYSTEM_TABLES,
-        )
-        result = run_qc_comparison(
-            creds=creds,
-            tier=resolved,
-            snapshot_id=snapshot_id,
-            bq_project=bq_project,
-            bq_dataset=bq_dataset,
-            namespace=workspace_namespace,
-            workspace_name=workspace_name,
-            token_provider=google_token,
-        )
-    except (SafetyError, BigQueryAccessError) as exc:
-        # Safety gate (e.g. a bearer-token destination violation) or BigQuery preflight failure. Clean message.
-        typer.secho(str(exc), fg=typer.colors.RED, err=True)
-        raise typer.Exit(2) from exc
-    # Report to stdout (captured as qc_report.txt by the WDL), with the data-volume line at the end so
-    # it rides with the report and the WDL can parse it into the volume outputs.
-    typer.echo(result.render())
-    typer.echo(volume.summary_line())
-    raise typer.Exit(0 if result.passed else 1)
-
-
-@app.command("compare-ingest")
-def compare_ingest(
-    submitter_workspace_namespace: str = typer.Option(
-        ..., "--submitter-workspace-namespace", help="Submitter (ADSW) workspace namespace."
-    ),
-    submitter_workspace_name: str = typer.Option(
-        ..., "--submitter-workspace-name", help="Submitter (ADSW) workspace name."
-    ),
-    snapshot_id: str = typer.Option(
-        ...,
-        "--snapshot-id",
-        "-s",
-        help="TDR snapshot id (the system of record to compare against).",
-    ),
-    tier: Optional[str] = TIER_OPT,
-    config: Optional[Path] = CONFIG_OPT,
-    billing_google_project_id: Optional[str] = BILLING_GOOGLE_PROJECT_OPT,
-) -> None:
-    """Compare a submitter (ADSW) workspace's tables to the TDR snapshot (ingestion QC).
-
-    Verifies the ADSW -> TDR step: every table the submitter provided was ingested into TDR with the
-    same row count. Driven from the submitter workspace; TDR's harmonized anvil_* / file_inventory /
-    workspace_attributes tables are out of scope. No PFB export (no Azul / signed URL / consent gate).
-    Exits non-zero if any submitter table is missing from TDR or has a row-count mismatch.
-    """
-    resolved = resolve_settings(
-        config,
-        tier,
-        billing_google_project_id=billing_google_project_id,
-        require=("billing_google_project_id",),  # no workspace is created
-    )
-    creds = credentials_for_tier(resolved)
-    resolve_tier_identity(creds, resolved)
-
-    def google_token() -> str:
-        return bearer_token(creds)
-
-    try:
-        check_bigquery_access(creds, resolved.billing_google_project_id)
-        snapshot = (
-            make_tdr(resolved, google_token)
-            .get_snapshot_info(snapshot_id, info_to_include=SNAPSHOT_INCLUDE)
-            .json()
-        )
-        bq_project, bq_dataset = snapshot_bigquery_access(snapshot)
-        report = run_ingest_comparison(
-            creds=creds,
-            tier=resolved,
-            bq_project=bq_project,
-            bq_dataset=bq_dataset,
-            submitter_namespace=submitter_workspace_namespace,
-            submitter_workspace_name=submitter_workspace_name,
-            token_provider=google_token,
-        )
-    except (SafetyError, BigQueryAccessError) as exc:
-        # Safety gate (e.g. a bearer-token destination violation) or BigQuery preflight failure. Clean message.
-        typer.secho(str(exc), fg=typer.colors.RED, err=True)
-        raise typer.Exit(2) from exc
-    typer.echo(report.render())
-    raise typer.Exit(0 if report.passed else 1)
 
 
 @app.command("azul-login")

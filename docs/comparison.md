@@ -4,7 +4,7 @@ After a dataset is exported into an Analysis Workspace (AW), this QC step verifi
 faithfully reflect the source **TDR snapshot** — that nothing was lost in the ADE→AW export/import.
 The TDR snapshot is the **source of truth**; the AW is the candidate.
 
-Implemented and validated against the dev **1000G** dataset (`compare` reports **PASS**).
+Implemented and validated against the dev **1000G** dataset (QC reports **PASS**).
 
 ## What it checks (tiers 1–2, now)
 
@@ -58,9 +58,7 @@ even if the import later times out or errors** (the failure case where knowing t
 **Surfacing & scope:** the canonical line `Data volume (TDR snapshot) — total_table_count=… |
 total_row_count=… | total_value_count=…` (comma thousands separators for readability) appears in the
 **detailed log** and the **QC report**, and as the `Int` workflow outputs `total_table_count` /
-`total_row_count` / `total_value_count` (commas stripped). Reported by **`ade-qc`, `tdr-qc`, and
-`compare`**. **Not** `compare-ingest` — it is intentionally a one-directional, submitter-driven *subset*
-check, so full-snapshot counts there would be misleading.
+`total_row_count` / `total_value_count` (commas stripped). Reported by **`ade-qc` and `tdr-qc`**.
 
 ## Terra Data Table import ceiling (observed 2026-06)
 
@@ -77,7 +75,8 @@ What this means for QC:
   populated workspace to compare** — the AW-vs-snapshot check simply cannot run for it. The **data-volume
   metrics still report** (they are computed before the import), so a failed row still shows *how big* the
   dataset was.
-- **`compare-ingest` (ADSW → TDR, no import) is unaffected** and remains the QC coverage for such datasets.
+- No other check in this tool covers such datasets (the no-import `compare-ingest` ADSW → TDR row-count
+  check was removed in v0.3.7).
 - The tool's `importJob` wait is capped at **2 h** (`wait_for_import`); past that it reports a timeout with
   partial stage durations. Even an unbounded wait would hit Terra's ~6–12 h reaper, so raising it would
   **not** import these datasets — the ceiling is Terra's, not the tool's. Tracked as risk **R4**.
@@ -116,56 +115,9 @@ failures:
 ## Running it
 
 The comparison runs automatically as the final step of both the `ade-qc` and `tdr-qc` pipelines (after
-the import) — the comparison engine is identical regardless of how the workspace was populated. To QC an
-**existing** workspace without re-importing:
-
-```bash
-anvil-release-qc compare \
-  --snapshot-id <tdr-snapshot-id> \
-  --workspace-namespace <terra-billing-project> \
-  --workspace-name <workspace-name> \
-  --tier dev
-```
-
-It prints the report and exits non-zero on failure (for batch/WDL gating).
-
-## Ingestion QC (ADSW → TDR): `compare-ingest`
-
-The earliest and most fundamental QC of the pipeline checks the **first** hop —
-`Submitter Workspace (ADSW) → TDR Snapshot` — to confirm that **every table the submitter provided was
-ingested into the system of record** with the same row count. (TDR is the system of record; the
-submitter workspace is the reference here.) This is typically run **repeatedly**, as submitters add
-missing data and correct prior submissions.
-
-It compares the submitter (ADSW) workspace (read from **Rawls**) to the TDR snapshot (read from
-**BigQuery**), **driven from the submitter side**:
-
-| Check | Rule |
-|---|---|
-| **Table coverage** | every submitter table has a same-named TDR table (a *missing* one = **not ingested** = fail). |
-| **Row counts** | submitter row count **==** TDR row count, per table (exact, 1:1). |
-
-TDR's additional tables — the harmonized **`anvil_*` Findability Subset**, `file_inventory`,
-`workspace_attributes`, and the `datarepo_row_ids` system table — have no submitter counterpart and are
-**out of scope by construction** (the comparison only iterates the submitter's table set, so it stays
-correct as the FSS schema grows). There is **no PFB export** in this flow — no Azul, no signed URL, no
-consent gate; it reads table/row counts only.
-
-```bash
-anvil-release-qc compare-ingest \
-  --submitter-workspace-namespace <terra-billing-project> \
-  --submitter-workspace-name <submitter-workspace-name> \
-  --snapshot-id <tdr-snapshot-id> \
-  --tier dev
-```
-
-It prints the report and exits non-zero on failure (for batch/WDL gating).
-
-**Scope now / deferred:** like the AW comparison, this starts at **counts** — table presence + exact
-row-count parity. **Column comparison is a deliberate fast-follow**: ingestion maps/harmonizes the
-submitter's columns into the FSS, so the column rule is best designed against real column data to avoid
-false positives. Row *identity* (T3) and cell values (T4) remain deferred. **→ Until columns are
-compared, confirm that the submitter columns you care about are present in TDR.**
+the import) — the comparison engine is identical regardless of how the workspace was populated. (The
+standalone `compare` command, which re-ran it on an existing workspace, and the `compare-ingest`
+ADSW → TDR ingestion check were removed in v0.3.7.)
 
 ## Limitations & where human review matters most
 
@@ -184,17 +136,17 @@ workspace:
   values, and that DRS/file references resolve.**
 - **Skipped tables are not verified at all.** `file_inventory` and every table over 350,000 rows are
   left out of the comparison (see [Normalizations](#normalizations-expected-differences-not-flagged)),
-  so a PASS says nothing about them. **→ Check the report's `SKIPPED` lines; for large tables, rely on
-  `compare-ingest` (ADSW → TDR, no import) for their row-count coverage.**
+  so a PASS says nothing about them. **→ Check the report's `SKIPPED` lines, and verify large tables' row counts
+  by hand if they matter.**
 - **Very large datasets may exceed Terra's Data Table import capacity — the AW comparison then can't run.**
   `ade-qc` / `tdr-qc` compare the AW *after* the import; if the import can't complete (see
   [Terra Data Table import ceiling](#terra-data-table-import-ceiling-observed-2026-06)), there is no
-  workspace to compare. **→ For such datasets, rely on `compare-ingest` (ADSW → TDR, no import) plus the
-  data-volume metrics; the AW-vs-snapshot check is unavailable until the data can be imported.**
+  workspace to compare. **→ For such datasets only the data-volume metrics are reported; the AW-vs-snapshot
+  check is unavailable until the data can be imported, so review them by hand.**
 
 (The **auth-domain check** *is* validated against real controlled-access datasets — a non-empty domain via
 `ade-qc` on 2026-06-26 and `tdr-qc` on the prod `ANVIL_dGTEx_GRU_v1` snapshot on 2026-06-27 — so it is no
 longer a limitation; see the auth-domain row under "What it checks".)
 
 These deferrals are intentional under release time pressure; the engine's seams (`TabularDataSource`,
-`ComparisonProfile`, `compare`) are built so each is an additive enhancement, not a rewrite.
+`ComparisonProfile`, `compare_inventories`) are built so each is an additive enhancement, not a rewrite.
