@@ -21,7 +21,7 @@ workflow LoadReleaseTable {
         String billing_project = "anvil-developer-work"
         String workspace_name = "anvil_release_qc"
         Boolean dry_run = false
-        String docker = "us-central1-docker.pkg.dev/operations-portal-427515/anvil-qc/anvil-release-qc:0.3.9"
+        String docker = "us-central1-docker.pkg.dev/operations-portal-427515/anvil-qc/anvil-release-qc:0.4.0"
     }
 
     call load_release_table {
