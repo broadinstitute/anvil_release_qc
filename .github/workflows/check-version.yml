@@ -1,0 +1,59 @@
+# PR check: a change that ships in the Docker image or the WDLs must bump the version.
+#
+# Run scripts/bump-version.sh major|minor|patch in the pull request. This check compares the PR's
+# pyproject.toml version with the base branch's and fails unless it is higher (and not already
+# released). Pull requests that only touch docs, tests or other non-shipped files pass without a bump.
+name: Check version bump
+
+on:
+  pull_request:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  check-version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # need the base branch and tags
+
+      - name: Compare versions
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          read_version() { sed -n 's/^version = "\([0-9.]*\)"$/\1/p' | head -1; }
+
+          base_version="$(git show "origin/${BASE_REF}:pyproject.toml" | read_version)"
+          pr_version="$(read_version < pyproject.toml)"
+          echo "Base (${BASE_REF}) version: ${base_version}"
+          echo "PR version:                ${pr_version}"
+
+          # Files that end up in the image or the deployed workflows.
+          shipped="$(git diff --name-only "origin/${BASE_REF}...HEAD" -- \
+            src/ Dockerfile requirements.txt pyproject.toml 'wdl/*.wdl' || true)"
+
+          if [[ -z "$shipped" ]]; then
+            echo "No shipped files changed (src/, Dockerfile, requirements.txt, pyproject.toml, wdl/*.wdl); no version bump needed."
+            exit 0
+          fi
+          echo "Shipped files changed:"
+          while IFS= read -r f; do echo "  $f"; done <<<"$shipped"
+
+          if [[ "$pr_version" == "$base_version" ]]; then
+            echo "::error::Version not bumped. Run scripts/bump-version.sh major|minor|patch and commit the result."
+            exit 1
+          fi
+          highest="$(printf '%s\n%s\n' "$base_version" "$pr_version" | sort -V | tail -1)"
+          if [[ "$highest" != "$pr_version" ]]; then
+            echo "::error::PR version ${pr_version} is lower than ${BASE_REF}'s ${base_version}."
+            exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/v${pr_version}" >/dev/null; then
+            echo "::error::v${pr_version} is already released. Bump again with scripts/bump-version.sh."
+            exit 1
+          fi
+          echo "OK: ${base_version} -> ${pr_version}"

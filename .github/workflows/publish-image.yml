@@ -1,0 +1,142 @@
+# Build the anvil-release-qc image and push it to Google Artifact Registry.
+#
+# - Merge to dev (push): if pyproject.toml's version has no release yet, build and push
+#     <registry>/anvil-release-qc:<version>      (what the WDL `docker` default points to)
+#     <registry>/anvil-release-qc:sha-<commit>
+#   then create the git tag v<version> and a GitHub release. If v<version> already exists (e.g. a
+#   docs-only merge), nothing is built.
+# - Manual run on any other branch (Actions tab -> "Publish image" -> Run workflow -> pick the branch):
+#   build and push a TEST image tagged <version>-<branch>-<short commit>, for Terra's `docker` input.
+#   It never touches the release tag.
+#
+# Auth: the ops-artifact-registry-svc service account key, stored as the repository secret
+# OPS_ARTIFACT_REGISTRY_SVC_ACCOUNT (same pattern as ops-terra-utils).
+#
+# Registry location: repository VARIABLES (Settings -> Secrets and variables -> Actions -> Variables),
+# not secrets, so the image reference isn't masked as *** in the logs and run summary:
+#   ARTIFACT_REPO   full registry path, e.g. us-central1-docker.pkg.dev/operations-portal-427515/anvil-qc
+#   GCP_PROJECT_ID  the Google Cloud project that holds it, e.g. operations-portal-427515
+# Keep ARTIFACT_REPO in step with the image path in the WDL `docker` defaults.
+name: Publish image
+
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: write # create the release tag + GitHub release
+
+concurrency:
+  group: publish-image-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  ARTIFACT_REPO: ${{ vars.ARTIFACT_REPO }}
+  GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+  IMAGE: ${{ vars.ARTIFACT_REPO }}/anvil-release-qc
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check repository variables
+        run: |
+          set -euo pipefail
+          if [[ -z "$ARTIFACT_REPO" || -z "$GCP_PROJECT_ID" ]]; then
+            echo "::error::Set the ARTIFACT_REPO and GCP_PROJECT_ID repository variables (Settings -> Secrets and variables -> Actions -> Variables)."
+            exit 1
+          fi
+          echo "Publishing to ${IMAGE} (project ${GCP_PROJECT_ID})"
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # need tags to tell whether this version is already released
+
+      - name: Work out the tags
+        id: tags
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\([0-9.]*\)"$/\1/p' pyproject.toml | head -1)"
+          short_sha="${GITHUB_SHA::7}"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+          if [[ "$BRANCH" == "dev" ]]; then
+            if git rev-parse -q --verify "refs/tags/v${version}" >/dev/null; then
+              echo "v${version} is already released; nothing to publish."
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            {
+              echo "release=true"
+              echo "image_tags=${IMAGE}:${version},${IMAGE}:sha-${short_sha}"
+              echo "main_ref=${IMAGE}:${version}"
+            } >> "$GITHUB_OUTPUT"
+          else
+            # Docker tags allow [A-Za-z0-9_.-], up to 128 characters.
+            safe_branch="$(echo "$BRANCH" | tr -c 'A-Za-z0-9_.-' '-' | sed 's/-*$//' | cut -c1-80)"
+            test_tag="${version}-${safe_branch}-${short_sha}"
+            {
+              echo "release=false"
+              echo "image_tags=${IMAGE}:${test_tag}"
+              echo "main_ref=${IMAGE}:${test_tag}"
+            } >> "$GITHUB_OUTPUT"
+          fi
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to Google Cloud
+        if: steps.tags.outputs.publish == 'true'
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.OPS_ARTIFACT_REGISTRY_SVC_ACCOUNT }}
+
+      - name: Set up gcloud
+        if: steps.tags.outputs.publish == 'true'
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+
+      - name: Configure Docker for Artifact Registry
+        if: steps.tags.outputs.publish == 'true'
+        # The registry host is the first part of ARTIFACT_REPO (e.g. us-central1-docker.pkg.dev).
+        run: gcloud auth configure-docker "${ARTIFACT_REPO%%/*}" --quiet
+
+      - name: Set up Docker Buildx
+        if: steps.tags.outputs.publish == 'true'
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push (linux/amd64, for Terra/Cromwell)
+        if: steps.tags.outputs.publish == 'true'
+        env:
+          IMAGE_TAGS: ${{ steps.tags.outputs.image_tags }}
+        run: |
+          set -euo pipefail
+          tag_args=()
+          IFS=, read -ra refs <<<"$IMAGE_TAGS"
+          for ref in "${refs[@]}"; do tag_args+=(-t "$ref"); done
+          docker buildx build --platform linux/amd64 "${tag_args[@]}" --push .
+
+      - name: Create release tag and GitHub release
+        if: steps.tags.outputs.publish == 'true' && steps.tags.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.tags.outputs.version }}
+          MAIN_REF: ${{ steps.tags.outputs.main_ref }}
+        run: |
+          set -euo pipefail
+          gh release create "v${VERSION}" --target "$GITHUB_SHA" --title "v${VERSION}" \
+            --notes "Docker image: \`${MAIN_REF}\`" --generate-notes
+
+      - name: Summary
+        if: steps.tags.outputs.publish == 'true'
+        env:
+          MAIN_REF: ${{ steps.tags.outputs.main_ref }}
+        run: |
+          {
+            echo "Image for Terra's \`docker\` input:"
+            echo ""
+            echo "\`${MAIN_REF}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "Published ${MAIN_REF}"

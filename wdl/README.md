@@ -22,14 +22,49 @@ gcloud artifacts repositories create anvil-qc \
 gcloud auth configure-docker us-central1-docker.pkg.dev   # let docker push to GAR
 ```
 
-**Build and push** (tag defaults to the `pyproject.toml` version):
+### Releasing a new version (automated)
+
+Images are built and pushed by GitHub Actions — no hand-edited tags:
+
+1. **In your pull request**, bump the version once:
+
+   ```bash
+   scripts/bump-version.sh patch    # or minor / major
+   ```
+
+   It reads the current version from `pyproject.toml` and writes the new one to `pyproject.toml`, the
+   `docker` default in both WDLs, and the `*.inputs.example.json` files. Commit the result. (The package's
+   `__version__` is read from the installed metadata, so it needs no edit.)
+2. **The PR check** ([`check-version.yml`](../.github/workflows/check-version.yml)) fails if the PR
+   changes anything shipped (`src/`, `Dockerfile`, `requirements.txt`, `pyproject.toml`, `wdl/*.wdl`)
+   without a higher, unreleased version. Docs/tests-only PRs need no bump.
+3. **On merge to `dev`**, [`publish-image.yml`](../.github/workflows/publish-image.yml) builds the
+   `linux/amd64` image (Terra/Cromwell's platform), pushes `:<version>` and `:sha-<commit>`, and creates
+   the `v<version>` git tag and GitHub release. A merge that doesn't change the version publishes nothing.
+4. **Dockstore** re-syncs the WDLs from GitHub, and the production `*.inputs.json` don't set `docker`,
+   so Terra runs the new image's WDL default on the next submission — **no method-config edits**.
+   (Refresh the method in Terra if it doesn't pick up the new WDL version automatically.)
+
+**Test image from an unmerged branch:** in GitHub, **Actions → Publish image → Run workflow**, pick the
+branch. It pushes `:<version>-<branch>-<short commit>` (never the release tag) and prints the full image
+reference in the run summary — paste it into the workflow's `docker` input in Terra. From the command line:
+`gh workflow run publish-image.yml --ref <branch>`. (The button appears once the workflow is on `dev`.)
+
+**CI settings** (GitHub → Settings → Secrets and variables → Actions):
+- **Secret `OPS_ARTIFACT_REGISTRY_SVC_ACCOUNT`** — the JSON key of
+  `ops-artifact-registry-svc@operations-portal-427515.iam.gserviceaccount.com` (project-level
+  `roles/artifactregistry.writer`), the same pattern as `ops-terra-utils`.
+- **Variables** (not secrets, so the image reference isn't masked as `***` in the run summary):
+  `ARTIFACT_REPO` = `us-central1-docker.pkg.dev/operations-portal-427515/anvil-qc` and
+  `GCP_PROJECT_ID` = `operations-portal-427515`. If the registry ever moves, also update the image path
+  in the WDL `docker` defaults, the `*.inputs.example.json` files and `scripts/publish-image.sh`.
+
+**Manual fallback** (e.g. CI unavailable) — builds and pushes from your machine, tag defaulting to the
+`pyproject.toml` version:
 
 ```bash
-scripts/publish-image.sh             # or pass an explicit tag: scripts/publish-image.sh 0.1.1
+scripts/publish-image.sh             # or pass an explicit tag: scripts/publish-image.sh 0.3.8-mytest
 ```
-
-The script builds for **`linux/amd64`** (Terra/Cromwell's platform), so publishing from an Apple
-Silicon (arm64) Mac still produces a Terra-compatible image.
 
 **Grant Terra read access (private repo).** Terra runs each workflow as a per-user *pet service
 account*; for Cromwell to pull a private image, that identity needs `reader` on the repo. Replace
@@ -43,7 +78,7 @@ gcloud artifacts repositories add-iam-policy-binding anvil-qc \
 ```
 
 This published reference is the **default `docker` input** for every workflow, so you only override it
-to run a different tag.
+to run a different tag (e.g. a branch test image).
 
 ## 2. The workflows
 
@@ -90,8 +125,10 @@ Each workflow has **two** committed config sets (see [§3](#3-runtime-model-cred
 ### Production inputs (no Workspace Data needed)
 
 The production `*.inputs.json` need **no Workspace Data keys**. The `snapshot_id` and — for `ade-qc` —
-the `ade_catalog` come from the per-release **data table**; `tier` and `docker` are non-sensitive
-literals; the billing inputs and `azul_token_bucket` are left at their defaults. So the committed
+the `ade_catalog` come from the per-release **data table**; `tier` is a non-sensitive literal; the
+billing inputs, `azul_token_bucket` and **`docker`** are left at their defaults — `docker` deliberately,
+so each release's WDL default is used without editing the method config
+(`tests/test_wdl_versions.py` enforces this). So the committed
 `*.inputs.json` contain no tokens, and the same file runs across releases and in any workspace with the
 data-table columns (see §4). (The old `anvil_data_qc_config` and `anvil_data_qc_azul_token` Workspace Data
 keys are no longer used and can be deleted.)
@@ -107,7 +144,7 @@ aborts the run with exit code **2** (retryable).
 These files are Terra **method-config** exports, so values use Terra's serialization: attribute
 references and Boolean/numeric **expressions** appear as `"${…}"` strings — e.g.
 `"${this.snapshot_id}"`, `"${this.ade_catalog}"`, `"${true}"` —
-while plain **String** literals (`tier`, `docker`) stay unwrapped. (An empty `"${}"` is just an optional
+while plain **String** literals (e.g. `tier`) stay unwrapped. (An empty `"${}"` is just an optional
 input left blank in the UI — strip those.) The `workspace.`/`this.` references resolve only inside Terra;
 they are **not** standalone Cromwell inputs, so use the `*.inputs.example.json` (literal values) for
 womtool — see [§5](#5-validate-wdl-changes-locally).
