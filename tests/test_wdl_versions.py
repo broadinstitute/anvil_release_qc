@@ -1,12 +1,14 @@
 """Guard: every WDL image tag tracks the package version.
 
-The ``anvil-release-qc:<tag>`` image reference appears in several places -- the ``docker`` default in
-each ``wdl/*.wdl`` and the ``docker`` override in every committed inputs JSON (``*.inputs.example.json``
-and the production ``*.inputs.json``). These have silently drifted from ``__version__`` more than once
-(an inputs example sat two releases behind). This test makes the set self-enforcing: bump
-``__version__`` and any stale tag fails here.
+The ``anvil-release-qc:<tag>`` image reference appears in the ``docker`` default in each ``wdl/*.wdl``
+and in the ``*.inputs.example.json`` files. ``scripts/bump-version.sh`` updates them all; this test
+fails if any is stale.
+
+The production ``*.inputs.json`` must NOT set ``docker``: Terra then uses the WDL default, so a release
+needs no method-config edit (Dockstore syncs the WDL on merge, and CI publishes the image).
 """
 
+import json
 import re
 from pathlib import Path
 
@@ -30,3 +32,13 @@ def test_all_wdl_image_tags_match_package_version():
 
     stale = sorted({(name, tag) for name, tag in references if tag != __version__})
     assert not stale, f"image tags out of sync with __version__={__version__}: {stale}"
+
+
+def test_production_inputs_do_not_pin_docker():
+    production = [p for p in sorted(WDL_DIR.glob("*.inputs.json"))]
+    assert production, f"no production *.inputs.json found under {WDL_DIR}"
+    pinned = [p.name for p in production if any(k.endswith(".docker") for k in json.loads(p.read_text()))]
+    assert not pinned, (
+        f"{pinned} set `docker`; leave it out so Terra uses the WDL default (kept current by "
+        "scripts/bump-version.sh)."
+    )
