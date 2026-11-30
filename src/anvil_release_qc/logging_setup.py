@@ -48,6 +48,21 @@ def setup_logging(
     return logger, log_file
 
 
+# The ops team's usual console format (INFO and above), for short local commands such as
+# load-release-table that don't need the detailed request/response log.
+SIMPLE_LOG_FORMAT = "%(levelname)s: %(asctime)s : %(message)s"
+
+
+def setup_simple_logging() -> logging.Logger:
+    """Log INFO and above to the console (stderr) in ``SIMPLE_LOG_FORMAT``; no log file, no DEBUG
+    request/response lines. The package logger propagates to this root handler, as do the pyops logs."""
+    logging.basicConfig(format=SIMPLE_LOG_FORMAT, level=logging.INFO)
+    logger = logging.getLogger(LOGGER_NAME)
+    logger.setLevel(logging.INFO)
+    logger.propagate = True
+    return logger
+
+
 def log_run_start(logger: logging.Logger, **fields: object) -> None:
     """Log one line at the top of the log with the run's parameters (version, tier, snapshot, ...)."""
     logger.info("anvil-release-qc run: %s", ", ".join(f"{key}={value}" for key, value in fields.items()))

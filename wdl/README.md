@@ -86,7 +86,6 @@ to run a different tag (e.g. a branch test image).
 |---|---|---|
 | `anvil_data_explorer_qc.wdl` | `ade-qc` | Full export/import + QC via the **ADE/Azul** export: export a TDR snapshot to a **new** Analysis Workspace and verify it. Open-access by default; controlled-access via the opt-in. |
 | `tdr_qc.wdl` | `tdr-qc` | Same QC via a **direct TDR export** (no ADE/Azul) — for very large datasets that fail ADE export. **No Azul token needed** (Terra creds throughout). Open-access by default; controlled-access via the opt-in. |
-| `load_release_table.wdl` | `load-release-table` | Load release N's snapshots from the release-tracking Google Sheet into table `anvil<N>_qc` (see [`docs/release_table.md`](../docs/release_table.md)). Run without a data table; it has only an example inputs file. |
 
 > **Renamed:** `anvil_data_explorer_qc.wdl` was formerly `ade_qc.wdl`, and its workflow is now
 > **`AnvilDataExplorerQc`** (was `AdeQc`), so every input/output key is `AnvilDataExplorerQc.*`. An

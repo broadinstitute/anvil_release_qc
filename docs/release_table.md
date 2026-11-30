@@ -35,44 +35,48 @@ deleted**. A snapshot that was removed from the release in the sheet stays in th
 deleted in Terra.
 
 It **fails without uploading anything** (exit 1) when:
-- the tab has no `Anvil<N>` column, or is missing one of the columns above;
-- no row has `Anvil<N>` = 1;
+- the tab has no `anvil<N>` column, or is missing one of the columns above;
+- no row has `anvil<N>` = 1;
 - a selected row has no `Snapshot UUID`, or two selected rows share one.
 
 ## Access
 
 The sheet is read as **`google-sheets-sa@ops-team-metrics.iam.gserviceaccount.com`**, whose key is in
-the Secret Manager secret `projects/ops-team-metrics/secrets/sheets_sa` (`--sheets-sa-secret` /
-`sheets_sa_secret`). A personal sign-in can't be used: Google blocks gcloud's sign-in from asking for
+the Secret Manager secret `projects/ops-team-metrics/secrets/sheets_sa` (`--sheets-sa-secret`).
+A personal sign-in can't be used: Google blocks gcloud's sign-in from asking for
 the Sheets scope ("This app is blocked"). So:
 
 - the **sheet must be shared** with that service account (Viewer is enough);
-- whoever runs the command (you locally, or your pet service account in Terra) must be able to **access
-  the secret** (`roles/secretmanager.secretAccessor` on it, or on `ops-team-metrics`) and **write the
-  target workspace's data tables**.
+- whoever runs the command must be able to **access the secret** with their own Broad account: the
+  **Secret Manager Secret Accessor** role (`roles/secretmanager.secretAccessor`) on secret `sheets_sa` in
+  project `ops-team-metrics`. Basic Viewer/Editor/Owner roles can't read a secret's value. The grant
+  command is in the [README](../README.md#loading-a-releases-data-table);
+- they also need **writer** access to the target workspace, to write its data tables.
 
 The key is read at run time and never logged; the log names only the service account. To read the
 sheet as your own ADC instead (it then needs the Sheets scope), pass `--sheets-sa-secret ''`.
 
 ## Running it locally
 
-Your normal `gcloud auth application-default login` is enough (it covers the secret and Terra):
+It runs only locally (setup steps in the [README](../README.md#loading-a-releases-data-table)). Your
+normal `gcloud auth application-default login` is enough (it covers the secret and Terra):
 
 ```bash
-anvil-release-qc load-release-table --release 16 --dry-run   # read the sheet and log the rows only
+anvil-release-qc load-release-table --release 16 --dry-run   # read the sheet, log the row count only
 anvil-release-qc load-release-table --release 16             # upload table anvil16_qc
 ```
 
 Options: `--sheet <id or URL>`, `--worksheet <tab>`, `--sheets-sa-secret <secret version>`,
 `--billing-project <namespace>`, `--workspace-name <name>`, `--tier` (default prod).
 
-## Running it in Terra (`load_release_table.wdl`)
+Output is INFO-level console logging (`INFO: <time> : <message>`): who you are running as, the service
+account reading the sheet, how many snapshots are marked for the release, and the upload result. It
+writes no log file and does not log individual rows or the upload request.
 
-The `LoadReleaseTable` workflow (Dockstore entry `LoadReleaseTable`) runs the same command. Inputs:
-`release` (required), and the optional `sheet`, `worksheet`, `sheets_sa_secret`, `billing_project`,
-`workspace_name`, `dry_run` with the defaults above. Run it **without** a data table (it isn't per-row). The task fails if
-the load fails; the full log is on the task's stderr and, on success, in the `release_table_log` output.
+## Why there is no WDL
 
-The workflow runs as the submitter's **pet service account**, which must be able to **access the
-secret** (grant it to the submitter's Terra proxy group, which contains their pet service accounts) and
-**write the workspace's data tables** (writer on the target workspace). See [Access](#access).
+A Terra workflow's VMs run in the workspace's Google project. `anvil-developer-work`'s projects are in a
+VPC Service Controls perimeter, whose VMs reach Google APIs only through the restricted endpoint, and
+the Sheets API isn't available there (the run fails with "The service you are trying to access is not
+available on Google's Restricted VIPs"). Running from a workspace outside the perimeter would work, but
+the command is short and once per release, so it runs locally.

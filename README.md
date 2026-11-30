@@ -136,15 +136,43 @@ workflows.
 
 ### Loading a release's data table
 
-`load-release-table` reads the release-tracking Google Sheet and upserts every snapshot marked `1` in
-`anvil<N>` into table `anvil<N>_qc` (default workspace `anvil-developer-work/anvil_release_qc`). It reads
-the sheet as the ops Sheets service account (key from Secret Manager); see
-**[`docs/release_table.md`](docs/release_table.md)**.
+`load-release-table` reads the release-tracking Google Sheet (tab `AnVIL Prod`) and upserts every
+snapshot marked `1` in `anvil<N>` into table `anvil<N>_qc` (default workspace
+`anvil-developer-work/anvil_release_qc`). It runs **locally only**: there is no WDL, because the Terra
+workspace's VPC Service Controls perimeter blocks the Google Sheets API from workflow VMs.
+
+**One-time access setup.** The sheet is read as the ops Sheets service account
+`google-sheets-sa@ops-team-metrics.iam.gserviceaccount.com`, whose key is in the Secret Manager secret
+**`sheets_sa`** in the Google project **`ops-team-metrics`**. Each person who runs the command needs:
+
+1. **Secret Manager Secret Accessor** on that secret for their own **Broad account** (a local run uses
+   your regular account, not a Terra proxy group). Basic Viewer/Editor/Owner roles are **not** enough:
+   they can't read a secret's value. An `ops-team-metrics` admin grants it:
+   ```bash
+   gcloud secrets add-iam-policy-binding sheets_sa --project ops-team-metrics --member="user:<their-email>@broadinstitute.org" --role="roles/secretmanager.secretAccessor"
+   ```
+   (or in the Cloud Console: Security → Secret Manager → `sheets_sa` → Permissions → Grant access).
+2. **Writer** (or owner) access to the target Terra workspace, to write its data tables.
+
+The sheet itself is already shared with the service account.
+
+**Set up and run** (Python 3.13 via pyenv + pyenv-virtualenv; `brew upgrade pyenv` if
+`pyenv install` doesn't know 3.13.14):
 
 ```bash
-anvil-release-qc load-release-table --release 16 --dry-run   # log the rows only
+pyenv install 3.13.14
+pyenv virtualenv 3.13.14 validate-anvil-release
+cd anvil_release_qc && pyenv activate validate-anvil-release
+pip install -r requirements.txt && pip install --no-deps -e .
+gcloud auth application-default login            # your Broad account; no extra scopes needed
+
+anvil-release-qc load-release-table --release 16 --dry-run   # read the sheet, log the row count only
 anvil-release-qc load-release-table --release 16             # upload anvil16_qc
 ```
+
+Use `pyenv activate`, not `pyenv local` (which would rewrite the committed `.python-version`). Logs go to
+the console at INFO (`INFO: <time> : <message>`), with the number of snapshots found and the upload
+result. Options, what it loads, and when it fails: **[`docs/release_table.md`](docs/release_table.md)**.
 
 ### Batch execution across many datasets
 
