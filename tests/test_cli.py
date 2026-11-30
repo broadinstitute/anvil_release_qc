@@ -99,7 +99,7 @@ def test_ade_qc_unusable_azul_token_exits_2(monkeypatch):
     from anvil_release_qc.azul_auth import AzulTokenError
 
     def boom(**kwargs):
-        raise AzulTokenError("Azul token expires in 60s (need > 1800s).")
+        raise AzulTokenError("Azul token expires in 60s (need > 600s).")
 
     monkeypatch.setattr(cli, "run_ade_qc", boom)
     res = runner.invoke(cli.app, ["ade-qc", "-s", "snap-1"])

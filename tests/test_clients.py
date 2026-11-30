@@ -7,7 +7,7 @@ import requests
 
 from anvil_release_qc.clients.azul import AzulClient
 from anvil_release_qc.clients.base import BaseClient
-from anvil_release_qc.clients.firecloud import FirecloudClient, import_job_id
+from anvil_release_qc.clients.firecloud import import_job_id, submit_import_job, wait_for_import
 from anvil_release_qc.clients.rawls import workspace_auth_domains
 from anvil_release_qc.clients.tdr import (
     export_manifest_url,
@@ -86,24 +86,36 @@ def test_azul_poll_raises_on_unexpected_status(monkeypatch):
         client.request_pfb_manifest("ds")
 
 
-# --- Firecloud import job ---
+# --- Firecloud import job (toolkit TerraWorkspace) ---
+
+
+class _FakeImportWorkspace:
+    """Stand-in for the toolkit TerraWorkspace's import_job / get_import_job_status."""
+
+    def __init__(self, statuses=()):
+        self._statuses = iter(statuses)
+        self.import_args = None
+
+    def import_job(self, url, filetype, options=None):
+        self.import_args = (url, filetype, options)
+        return _Resp({"jobId": "j1"})
+
+    def get_import_job_status(self, job_id):
+        return _Resp(next(self._statuses))
 
 
 def test_wait_for_import_succeeds(monkeypatch):
-    client = FirecloudClient("https://fc.example", lambda: "token")
-    statuses = iter([{"status": "ReadyForUpsert"}, {"status": "Upserting"}, {"status": "Done"}])
-    monkeypatch.setattr(client, "get_import_job", lambda ns, n, jid: next(statuses))
+    ws = _FakeImportWorkspace([{"status": "ReadyForUpsert"}, {"status": "Upserting"}, {"status": "Done"}])
     monkeypatch.setattr("anvil_release_qc.clients.firecloud.time.sleep", lambda _s: None)
-    job = client.wait_for_import("ns", "ws", "job-1", poll_interval=0)
+    job = wait_for_import(ws, "job-1", poll_interval=0)
     assert job["status"] == "Done"
 
 
 def test_wait_for_import_raises_on_error(monkeypatch):
-    client = FirecloudClient("https://fc.example", lambda: "token")
-    monkeypatch.setattr(client, "get_import_job", lambda ns, n, jid: {"status": "Error"})
+    ws = _FakeImportWorkspace([{"status": "Error"}])
     monkeypatch.setattr("anvil_release_qc.clients.firecloud.time.sleep", lambda _s: None)
     with pytest.raises(RuntimeError):
-        client.wait_for_import("ns", "ws", "job-1", poll_interval=0)
+        wait_for_import(ws, "job-1", poll_interval=0)
 
 
 def test_import_job_id():
@@ -113,47 +125,25 @@ def test_import_job_id():
         import_job_id({})
 
 
-def test_submit_import_job_defaults_to_pfb(monkeypatch):
-    client = FirecloudClient("https://fc.example", lambda: "token")
-    captured = {}
-
-    def fake_request(method, path, **kwargs):
-        captured["path"] = path
-        captured["body"] = kwargs.get("json_body")
-        return _Resp({"jobId": "j1"})
-
-    monkeypatch.setattr(client, "request", fake_request)
-    client.submit_import_job("ns", "ws", SignedUrl("https://s3.example/m.avro?X-Amz-Signature=x"))
-    assert captured["path"] == "/api/workspaces/ns/ws/importJob"
+def test_submit_import_job_defaults_to_pfb():
+    ws = _FakeImportWorkspace()
+    assert submit_import_job(ws, SignedUrl("https://s3.example/m.avro?X-Amz-Signature=x")) == {"jobId": "j1"}
     # ade-qc default: pfb / None; reveal() happens at this single site.
-    assert captured["body"] == {
-        "url": "https://s3.example/m.avro?X-Amz-Signature=x",
-        "filetype": "pfb",
-        "options": None,
-    }
+    assert ws.import_args == ("https://s3.example/m.avro?X-Amz-Signature=x", "pfb", None)
 
 
-def test_submit_import_job_tdrexport_options(monkeypatch):
-    client = FirecloudClient("https://fc.example", lambda: "token")
-    captured = {}
-
-    def fake_request(method, path, **kwargs):
-        captured["body"] = kwargs.get("json_body")
-        return _Resp({"jobId": "j2"})
-
-    monkeypatch.setattr(client, "request", fake_request)
-    client.submit_import_job(
-        "ns",
-        "ws",
+def test_submit_import_job_tdrexport_options():
+    ws = _FakeImportWorkspace()
+    submit_import_job(
+        ws,
         SignedUrl("https://storage.googleapis.com/b/manifest.json?X-Goog-Signature=x"),
         filetype="tdrexport",
         options={"tdrSyncPermissions": False},
     )
-    assert captured["body"]["filetype"] == "tdrexport"
-    assert captured["body"]["options"] == {"tdrSyncPermissions": False}
-    assert (
-        captured["body"]["url"]
-        == "https://storage.googleapis.com/b/manifest.json?X-Goog-Signature=x"
+    assert ws.import_args == (
+        "https://storage.googleapis.com/b/manifest.json?X-Goog-Signature=x",
+        "tdrexport",
+        {"tdrSyncPermissions": False},
     )
 
 
@@ -352,6 +342,22 @@ def test_guarded_run_request_refuses_other_host_and_http(monkeypatch):
     with pytest.raises(BearerDestinationError):
         rr.run_request("http://good.example/x", "GET")
     assert not seen  # nothing was sent
+
+
+def test_guarded_run_request_also_allowed_host(monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        "anvil_release_qc.clients.toolkit.requests.request",
+        lambda method, uri, **k: seen.append(uri) or _Http200Resp(),
+    )
+    rr = GuardedRunRequest(
+        lambda: "t", "https://good.example", also_allowed_base_urls=("https://rawls.example/",)
+    )
+    rr.run_request("https://good.example/x", "GET")
+    rr.run_request("https://rawls.example/api/workspaces", "POST")
+    with pytest.raises(BearerDestinationError):
+        rr.run_request("https://evil.example/x", "GET")
+    assert seen == ["https://good.example/x", "https://rawls.example/api/workspaces"]
 
 
 def test_guarded_run_request_refusal_does_not_log_token(monkeypatch, caplog):

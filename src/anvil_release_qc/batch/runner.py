@@ -69,7 +69,7 @@ SKIP_ATTRIBUTE = "qc_skip"
 # workflow still finds >= its own minimum when it reaches the Azul step. Derived from the pipeline
 # constant (MIN_TOKEN_SECONDS_FOR_RUN) so the two can't drift.
 LAG_BUFFER_SECONDS = 300
-DEFAULT_TOKEN_MIN_SECONDS = MIN_TOKEN_SECONDS_FOR_RUN + LAG_BUFFER_SECONDS  # 2100 (35 min)
+DEFAULT_TOKEN_MIN_SECONDS = MIN_TOKEN_SECONDS_FOR_RUN + LAG_BUFFER_SECONDS  # 900 (15 min)
 
 DEFAULT_MAX_CONCURRENT = 5
 MAX_CONCURRENT_CEILING = 10  # fat-finger guard: the runner is meant to keep shared-prod load modest

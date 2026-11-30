@@ -1,8 +1,0 @@
-{
-  "Compare.detailed_log": "${this.detailed_log}",
-  "Compare.qc_exit_code": "${this.qc_exit_code}",
-  "Compare.qc_passed": "${this.qc_passed}",
-  "Compare.qc_report": "${this.qc_report}",
-  "Compare.run_began": "${this.run_began}",
-  "Compare.run_ended": "${this.run_ended}"
-}

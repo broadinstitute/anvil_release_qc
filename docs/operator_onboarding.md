@@ -1,7 +1,7 @@
 # Onboarding a new operator
 
 This guide is for a teammate who will **run AnVIL data-release QC** — the `anvil-release-qc` pipelines
-(`ade-qc` / `tdr-qc` / `compare` / `compare-ingest`) and/or the `qc-batch-runner`. For basic install and
+(`ade-qc` / `tdr-qc`) and/or the `qc-batch-runner`. For basic install and
 the command quickstart, start with the [README](../README.md#using-it-quickstart); this doc focuses on
 the **credentials, access, and verification** an operator needs to get set up cleanly.
 

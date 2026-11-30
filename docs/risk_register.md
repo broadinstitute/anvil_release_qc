@@ -83,9 +83,9 @@ limit. The largest clinical/EHR dataset (17 tables / ~13.1M rows / ~142M values)
 after ~11h42m** — Terra's import service (cWDS) enforces a ~6 h job TTL via a periodic reaper (effective
 ceiling ~6–12 h), and this dataset exceeds it. The import is transactional (empty Data Tables on failure;
 `importJob` → `status: "Error"`). So some datasets **cannot be QC'd via the AW comparison**
-(`ade-qc`/`tdr-qc`) at all; `compare-ingest` (no import) and the data-volume metrics
-(`total_table_count`/`total_row_count`/`total_value_count`, reported even on a failed row) remain the
-coverage for them. The tool's 2 h `importJob` wait is deliberate — raising it would not beat Terra's
+(`ade-qc`/`tdr-qc`) at all; only the data-volume metrics
+(`total_table_count`/`total_row_count`/`total_value_count`, reported even on a failed row) remain for
+them. (The `compare-ingest` no-import row-count check that also covered them was removed in v0.3.7.) The tool's 2 h `importJob` wait is deliberate — raising it would not beat Terra's
 reaper. See [`comparison.md`](comparison.md#terra-data-table-import-ceiling-observed-2026-06).
 **Revisit:** first batch run done (2026-06). Open: a cleanup/lifecycle path for accumulated + failed-run
 workspaces, and how to QC datasets that exceed the import ceiling (out-of-band import? a BigQuery-only

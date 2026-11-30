@@ -20,6 +20,7 @@ import requests
 from google.auth.credentials import Credentials
 from google.auth.transport.requests import Request
 
+from anvil_release_qc.clients.toolkit import make_sam
 from anvil_release_qc.config import ResolvedTier
 
 logger = logging.getLogger("anvil_release_qc")
@@ -33,10 +34,6 @@ SCOPES = (
 
 USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"
 
-#: Sam endpoint that maps an access token (a human login OR a Terra pet service account) to the
-#: registered Terra user, returning their human email -- so a pet SA is logged as its owning user
-#: (Sam Swagger: GET /api/users/v2/self).
-SAM_SELF_PATH = "/api/users/v2/self"
 
 
 def credentials_for_tier(tier: ResolvedTier) -> Credentials:
@@ -67,26 +64,20 @@ def active_identity_email(creds: Credentials) -> str:
     return email
 
 
-def terra_user_email(creds: Credentials, sam_url: str) -> str:
+def terra_user_email(creds: Credentials, tier: ResolvedTier) -> str:
     """Resolve the canonical Terra user email behind the active credentials, via Sam.
 
     Works for both a human ADC login and a Terra pet service account: Sam's ``/api/users/v2/self``
     maps the access token to the registered Terra user and returns their (human) email. This lets the
     audit log record a pet service account as its owning human user.
     """
-    token = bearer_token(creds)
-    url = f"{sam_url.rstrip('/')}{SAM_SELF_PATH}"
+    sam = make_sam(tier, lambda: bearer_token(creds), timeout=30)
     try:
-        resp = requests.get(
-            url,
-            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
-            timeout=30,
-        )
-        resp.raise_for_status()
+        resp = sam.get_user_info()
     except requests.RequestException as exc:
         raise RuntimeError(
-            f"Could not resolve the Terra user from Sam ({url}): {exc}. Is the active account a "
-            "registered Terra user, and is Sam reachable?"
+            f"Could not resolve the Terra user from Sam ({tier.url('sam')}): {exc}. Is the active "
+            "account a registered Terra user, and is Sam reachable?"
         ) from exc
     email = resp.json().get("email")
     if not email:
@@ -107,7 +98,7 @@ def resolve_tier_identity(creds: Credentials, tier: ResolvedTier) -> str:
     except (requests.RequestException, RuntimeError) as exc:
         logger.debug("Could not resolve the raw ADC identity for the audit log: %s", exc)
         adc_identity = "unknown"
-    terra_user = terra_user_email(creds, tier.url("sam"))
+    terra_user = terra_user_email(creds, tier)
     logger.info(
         "Running as Terra user %s (ADC identity %s; tier '%s').",
         terra_user,

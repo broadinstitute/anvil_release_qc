@@ -59,7 +59,7 @@ def test_dev_has_no_builtin_billing_and_says_which_flag(tmp_path):
 
 
 def test_require_only_what_the_command_uses():
-    # compare / compare-ingest need only the Google project; azul-login needs neither.
+    # A command can require only the Google project (azul-login needs neither).
     tier = resolve_tier(
         None, "dev", billing_google_project_id="terra-dev", require=("billing_google_project_id",)
     )

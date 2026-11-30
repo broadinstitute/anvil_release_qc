@@ -51,8 +51,6 @@ to run a different tag.
 |---|---|---|
 | `anvil_data_explorer_qc.wdl` | `ade-qc` | Full export/import + QC via the **ADE/Azul** export: export a TDR snapshot to a **new** Analysis Workspace and verify it. Open-access by default; controlled-access via the opt-in. |
 | `tdr_qc.wdl` | `tdr-qc` | Same QC via a **direct TDR export** (no ADE/Azul) — for very large datasets that fail ADE export. **No Azul token needed** (Terra creds throughout). Open-access by default; controlled-access via the opt-in. |
-| `compare.wdl` | `compare` | Re-QC an **existing** Analysis Workspace against its TDR snapshot (no import). |
-| `compare_ingest.wdl` | `compare-ingest` | Ingestion QC: submitter (ADSW) workspace vs TDR snapshot. |
 
 > **Renamed:** `anvil_data_explorer_qc.wdl` was formerly `ade_qc.wdl`, and its workflow is now
 > **`AnvilDataExplorerQc`** (was `AdeQc`), so every input/output key is `AnvilDataExplorerQc.*`. An
@@ -73,8 +71,7 @@ Each workflow has **two** committed config sets (see [§3](#3-runtime-model-cred
   read or create is decided by their own Terra / TDR / Azul permissions.
 - **No config file.** The WDLs take the two billing values as **optional inputs with prod defaults**:
   - **`billing_project`** (default **`anvil-developer-work`**) — the Terra billing project = workspace
-    namespace that `ade-qc`/`tdr-qc` create QC workspaces under. (`compare` / `compare-ingest` create no
-    workspace and don't take it.)
+    namespace that `ade-qc`/`tdr-qc` create QC workspaces under.
   - **`billing_google_project_id`** (default **`terra-ec38e08d`**) — a real Google Cloud Project ID (a
     Terra **Workspace** Google Project ID) that BigQuery jobs run in / are billed to; **not** the Terra
     billing project. `--verify-auth` preflights BigQuery access to it.
@@ -82,7 +79,7 @@ Each workflow has **two** committed config sets (see [§3](#3-runtime-model-cred
   Override both for a **dev** run — the defaults are prod values, and the CLI refuses to borrow them for
   dev (no built-in dev defaults).
 - **`ade-qc` is open-access by default**: Azul is queried anonymously (the consent gate enforces
-  `consentCode == "NRES"`), so **no Azul token is needed**. `compare` / `compare-ingest` never touch Azul.
+  `consentCode == "NRES"`), so **no Azul token is needed**.
 - **`tdr-qc` never touches Azul** — it exports directly from TDR using the runtime Terra credentials, so
   it needs **no Azul token at all** (no `azul_token` input), for open- *and* controlled-access. Controlled
   data uses the same default-off `allow_controlled_access` opt-in as `anvil_data_explorer_qc.wdl` (the
@@ -104,7 +101,7 @@ keys are no longer used and can be deleted.)
 before the `@` (resolved via Sam from the workflow's pet service account — e.g. `samn@broadinstitute.org`
 → `azul_token/samn.txt`). `azul_token_bucket` defaults to `fc-secure-886bea29-8c4e-4568-920a-a8cfee18e659`
 (a secure Terra workspace bucket). `anvil-release-qc azul-login` uploads your token there. No token at
-that path ⇒ Azul is called anonymously (open-access only); a token that can't be read or has < 30 min left
+that path ⇒ Azul is called anonymously (open-access only); a token that can't be read or has < 10 min left
 aborts the run with exit code **2** (retryable).
 
 These files are Terra **method-config** exports, so values use Terra's serialization: attribute
@@ -140,39 +137,31 @@ explicit, default-off opt-in. To QC a controlled-access snapshot:
    and logs a controlled-access audit `WARNING`.
 
 **Batch + token timing:** the token is used only at each run's *early manifest step* (the long import
-runs on the auto-refreshing ADC), and each run pre-checks ≥30 min remaining. So launch the data-table
+runs on the auto-refreshing ADC), and each run pre-checks ≥10 min remaining. So launch the data-table
 rows **together, soon after minting the token** (e.g. ~5 at a time) and one fresh token covers the
 batch. The token is never a workflow input, so it never appears in submission metadata.
 
 ## 4. Outputs & failure triage
 
-Every workflow runs to completion and emits:
+Every workflow runs to completion and emits the outputs below. Each output name carries the flow's
+prefix — **`ade_`** for `anvil_data_explorer_qc.wdl`, **`tdr_`** for `tdr_qc.wdl` (e.g.
+`AnvilDataExplorerQc.ade_qc_passed`, `TdrQc.tdr_qc_passed`) — and the production `*.outputs.json` write
+each to the data-table column of the same name.
 
 | Output | Meaning |
 |---|---|
-| `qc_passed` (Boolean) | the headline result — **sort/filter this column** in your data table to find failures |
-| `qc_exit_code` (Int) *(`compare` / `compare-ingest` only)* | `0` = PASS, `1` = QC failure, `2` = safety abort (e.g. a non-open-access snapshot blocked by the consent gate) **or a preflight/config failure** (e.g. a misconfigured `billing_google_project_id`) |
-| `qc_report` (File) | the human-readable comparison report (ends with the stage-timing summary line) |
-| `detailed_log` (File) | the full redacted request/response log |
+| `<prefix>_qc_passed` (Boolean) | the headline result — **sort/filter this column** in your data table to find failures |
+| `<prefix>_qc_exit_code` (Int) | `0` = PASS, `1` = QC failure, `2` = safety abort (e.g. a controlled snapshot without the opt-in, an Azul reindex, an expiring token) **or a preflight/config failure** (e.g. a misconfigured `billing_google_project_id`). `qc-batch-runner` reads it to classify each run |
+| `<prefix>_qc_report` (File) | the human-readable comparison report (ends with the stage-timing summary line) |
+| `<prefix>_detailed_log` (File) | the full redacted request/response log |
 
 **Run timing and data volume** are no longer WDL outputs (so they are not written to the data table). The
 `ade-qc` / `tdr-qc` task still runs the same steps and surfaces them in the files it does emit: the
 stage-timing summary line and the snapshot data-volume line (`total_table_count=… | total_row_count=… |
-total_value_count=…`) are appended to `qc_report`, and the run times are in `detailed_log`. See
+total_value_count=…`) are appended to `<prefix>_qc_report`, and the run times are in `<prefix>_detailed_log`. See
 [`docs/comparison.md`](../docs/comparison.md).
 
-**`compare` / `compare-ingest` only** — run start/end wall-clock, captured by the WDL task around the CLI call
-(so present on **every** row, including failures), as sortable data-table columns:
-
-| Output | Meaning |
-|---|---|
-| `run_began` (String) | when the run started |
-| `run_ended` (String) | when the run finished (success *or* failure) |
-
-Both are **UTC, ISO 8601 to the second** (e.g. `2026-08-23T13:09:24Z`), so they sort chronologically and are
-timezone-unambiguous.
-
-**`ade-qc` / `tdr-qc` only** — the created **Analysis Workspace** the flow exports/imports into (empty if
+The created **Analysis Workspace** the flow exports/imports into (empty if
 no workspace was created, e.g. a dry run or a pre-import failure; **present even on a failed import**).
 **The workspace is deleted automatically when the QC reports no validation errors** (so on a passing row
 these columns name a workspace that no longer exists); on a QC failure or a failed import it is retained as-is
@@ -180,16 +169,16 @@ for investigation. Set the **`keep_workspace`** input (CLI `--keep-workspace`, d
 
 | Output | Meaning |
 |---|---|
-| `workspace_namespace` (String) | the workspace's Terra billing project (= `terra_billing_project`) |
-| `workspace_name` (String) | the workspace name (`ops-validation-<flow>_<snapshot>_<YYYYMMDDHHMM>`) |
+| `<prefix>_workspace_namespace` (String) | the workspace's Terra billing project (= `terra_billing_project`) |
+| `<prefix>_workspace_name` (String) | the workspace name (`ops-validation-<flow>_<snapshot>_<YYYYMMDDHHMM>`) |
 
-Having these in the table lets you **run `compare` against a workspace whose import outran the wait**
-(or as `compare` gains finer-grained tiers), **discover another operator's run** (the workspace is
+Having these in the table lets you **find a retained workspace to investigate** (e.g. one whose import
+outran the wait), **discover another operator's run** (the workspace is
 owner-only by default — see who created it, then request access for manual/automated follow-up), and
 **bulk-clean-up** the retained (failed-run) workspaces (see R4).
 
 The task **always succeeds** so the report is always produced (a *failed* Cromwell task delocalizes no
-outputs). Identify failures by the `qc_passed` column (and `qc_exit_code` for `compare` / `compare-ingest`) — no need to open each report.
+outputs). Identify failures by the `<prefix>_qc_passed` column (and why, by `<prefix>_qc_exit_code`) — no need to open each report.
 (QC comparison time is intentionally *not* reported — it's quick and not a user-experienced delay.)
 
 ### One data table per release, shared by `ade-qc` and `tdr-qc`
@@ -200,27 +189,20 @@ is one snapshot; its **input columns** are `snapshot_id`, a human-readable snaps
 **`ade_catalog`** (the Azul catalog for that release, e.g. `anvil15`). `ade-qc` reads the catalog from the
 row (`this.ade_catalog`) rather than a hardcoded literal, so **one workflow config serves every release**.
 
-The production `*.outputs.json` route **both** `ade-qc` and `tdr-qc` back to that same per-release table,
-**prefixing** each flow's outputs so they coexist without collision:
+The production `*.outputs.json` route **both** `ade-qc` and `tdr-qc` back to that same per-release table;
+the prefixed output names let them coexist without collision:
 
-- `ade-qc` outputs → **`ade_*`** columns (`ade_qc_passed`, `ade_qc_exit_code`, `ade_qc_report`,
-  `ade_detailed_log`, `ade_run_began`, `ade_run_ended`, `ade_workspace_namespace`, `ade_workspace_name`,
-  `ade_manifest_minutes`, `ade_workspace_create_minutes`, `ade_import_minutes`).
-- `tdr-qc` outputs → **`tdr_*`** columns (`tdr_qc_passed`, …, `tdr_run_began`, `tdr_run_ended`,
-  `tdr_workspace_namespace`, `tdr_workspace_name`, `tdr_export_minutes`, `tdr_import_minutes`).
-- the three data-volume counts (`total_table_count` / `total_row_count` / `total_value_count`) are left
-  **unprefixed and shared**: both flows compute them from the *same* TDR snapshot, so they coincide — and
-  the shared column doubles as a **cross-flow consistency check** (a divergence would itself be a signal).
+- `ade-qc` → **`ade_*`** columns: `ade_qc_passed`, `ade_qc_exit_code`, `ade_qc_report`, `ade_detailed_log`,
+  `ade_workspace_namespace`, `ade_workspace_name`.
+- `tdr-qc` → **`tdr_*`** columns: `tdr_qc_passed`, `tdr_qc_exit_code`, `tdr_qc_report`, `tdr_detailed_log`,
+  `tdr_workspace_namespace`, `tdr_workspace_name`.
+- Durations and data-volume counts are no longer columns (see above); they are in each row's report.
 
 Why one table per release:
 - the **inputs are shared** (`snapshot_id` + snapshot name + `ade_catalog`);
 - it gives an **at-a-glance overview** of which datasets ran under which pipeline, and their results;
 - it supports **qualitative (PASS/FAIL) and quantitative (durations) comparison** between the two export
   routes, and the table **exports to TSV** for spreadsheet graphing/reporting.
-
-`compare` / `compare-ingest` use **unprefixed** columns (their own runs, typically a separate table) —
-including `run_began` / `run_ended`; `compare-ingest` emits no count columns (an intentional partial
-comparison).
 
 ## 5. Validate WDL changes locally
 

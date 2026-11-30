@@ -111,15 +111,11 @@ def parse_entity_metadata(metadata: dict) -> dict[str, TableShape]:
 
 
 class RawlsWorkspaceSource(TabularDataSource):
-    """Reads a Terra workspace's data tables from Rawls.
+    """Reads an Analysis Workspace's data tables from Rawls (the *candidate* in release QC)."""
 
-    Used both as the *candidate* (an Analysis Workspace, for release QC) and as the *reference* (a
-    submitter/ADSW workspace, for ingestion QC) -- pass ``label`` to describe its role in the report.
-    """
-
-    def __init__(self, workspace: TerraWorkspace, *, label: str | None = None) -> None:
+    def __init__(self, workspace: TerraWorkspace) -> None:
         self.workspace = workspace
-        self.label = label or f"AW {workspace.billing_project}/{workspace.workspace_name}"
+        self.label = f"AW {workspace.billing_project}/{workspace.workspace_name}"
 
     def table_inventory(self) -> dict[str, TableShape]:
         # use_cache=False: right after an import the cached entity counts can be stale, and QC compares

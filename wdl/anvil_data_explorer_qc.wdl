@@ -47,6 +47,7 @@ workflow AnvilDataExplorerQc {
         File ade_qc_report = anvil_data_explorer_qc.ade_qc_report
         File ade_detailed_log = anvil_data_explorer_qc.ade_detailed_log
         Boolean ade_qc_passed = anvil_data_explorer_qc.ade_qc_passed
+        Int ade_qc_exit_code = anvil_data_explorer_qc.ade_qc_exit_code
         String ade_workspace_namespace = anvil_data_explorer_qc.ade_workspace_namespace
         String ade_workspace_name = anvil_data_explorer_qc.ade_workspace_name
     }
@@ -108,7 +109,8 @@ task anvil_data_explorer_qc {
 
         # The pipeline logs the QC report into the detailed log; extract it as a clean report output,
         # then append the end-of-run stage-timing summary line (minutes) so it rides with the report.
-        sed -n '/QC report:/,/Overall QC/p' detailed_log.txt > qc_report.txt || true
+        # Stop at the first "Overall QC" so the report is extracted exactly once.
+        sed -n '/QC report:/,/Overall QC/{p;/Overall QC/q;}' detailed_log.txt > qc_report.txt || true
         TIMINGS="$(grep -F 'Stage timings (minutes)' detailed_log.txt | tail -1 || true)"
         if [ -n "$TIMINGS" ]; then echo "$TIMINGS" >> qc_report.txt; fi
 
@@ -118,7 +120,7 @@ task anvil_data_explorer_qc {
         if [ -n "$VOLUME" ]; then echo "$VOLUME" >> qc_report.txt; fi
 
         # Created Analysis Workspace (namespace/name), logged by the pipeline BEFORE the import so it is
-        # present even if the import failed (the retained workspace exists) -- for a later `compare`,
+        # present even if the import failed (the retained workspace exists) -- for investigating it,
         # cross-operator access, or cleanup. Empty if no workspace was created (dry run / pre-import
         # failure). namespace + name are [A-Za-z0-9_-] (no spaces/slashes), so the single '/' splits them.
         WS="$(grep -F 'QC workspace:' detailed_log.txt | tail -1 | sed -E 's#.*QC workspace: ##' || true)"
@@ -139,6 +141,8 @@ task anvil_data_explorer_qc {
         File ade_qc_report = "qc_report.txt"
         File ade_detailed_log = "detailed_log.txt"
         Boolean ade_qc_passed = read_int("qc_exit_code.txt") == 0
+        # 0 = PASS, 1 = QC failure, 2 = safety abort or preflight failure (read by qc-batch-runner).
+        Int ade_qc_exit_code = read_int("qc_exit_code.txt")
         # The created Analysis Workspace (namespace/name); empty if none was created (dry run /
         # pre-import failure). Present even on a failed import (the retained workspace exists).
         String ade_workspace_namespace = read_string("workspace_namespace.txt")

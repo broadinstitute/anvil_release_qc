@@ -35,51 +35,61 @@ class _FakeResp:
         return self._payload
 
 
+class _FakeSam:
+    """Stand-in for the toolkit Terra returned by make_sam; get_user_info replays one outcome."""
+
+    def __init__(self, outcome):
+        self._outcome = outcome
+
+    def get_user_info(self):
+        if isinstance(self._outcome, Exception):
+            raise self._outcome
+        return _FakeResp(self._outcome)
+
+
+def _patch_sam(monkeypatch, outcome):
+    monkeypatch.setattr(auth, "make_sam", lambda tier, token_provider, timeout=60: _FakeSam(outcome))
+
+
 def _patch_guard(monkeypatch, *, sam_email, adc_email=_PET):
     monkeypatch.setattr(auth, "bearer_token", lambda creds: "tok")  # no real cred refresh
     monkeypatch.setattr(auth, "active_identity_email", lambda creds: adc_email)  # raw ADC (pet SA)
-    monkeypatch.setattr(auth.requests, "get", lambda *a, **k: _FakeResp({"email": sam_email}))
+    _patch_sam(monkeypatch, {"email": sam_email})
 
 
-# --- terra_user_email (Sam /api/users/v2/self) ---
+# --- terra_user_email (Sam /api/users/v2/self via the toolkit) ---
 
 
 def test_terra_user_email_resolves_via_sam(monkeypatch):
-    monkeypatch.setattr(auth, "bearer_token", lambda creds: "tok")
-    monkeypatch.setattr(auth.requests, "get", lambda *a, **k: _FakeResp({"email": _HUMAN}))
-    assert terra_user_email(object(), "https://sam.example/") == _HUMAN
+    _patch_sam(monkeypatch, {"email": _HUMAN})
+    assert terra_user_email(object(), _tier()) == _HUMAN
 
 
 def test_terra_user_email_missing_email_raises(monkeypatch):
-    monkeypatch.setattr(auth, "bearer_token", lambda creds: "tok")
-    monkeypatch.setattr(auth.requests, "get", lambda *a, **k: _FakeResp({}))
+    _patch_sam(monkeypatch, {})
     with pytest.raises(RuntimeError):
-        terra_user_email(object(), "https://sam.example/")
+        terra_user_email(object(), _tier())
 
 
-def test_terra_user_email_builds_sam_url(monkeypatch):
+def test_terra_user_email_uses_the_tier_sam(monkeypatch):
     captured = {}
 
-    def fake_get(url, **kwargs):
-        captured["url"] = url
-        return _FakeResp({"email": _HUMAN})
+    def fake_make_sam(tier, token_provider, timeout=60):
+        captured["tier"] = tier
+        return _FakeSam({"email": _HUMAN})
 
-    monkeypatch.setattr(auth, "bearer_token", lambda creds: "tok")
-    monkeypatch.setattr(auth.requests, "get", fake_get)
-    # Correct path whether or not sam_url has a trailing slash (no double slash).
-    assert terra_user_email(object(), "https://sam.example/") == _HUMAN
-    assert captured["url"] == "https://sam.example/api/users/v2/self"
-    assert terra_user_email(object(), "https://sam.example") == _HUMAN
-    assert captured["url"] == "https://sam.example/api/users/v2/self"
+    monkeypatch.setattr(auth, "make_sam", fake_make_sam)
+    tier = _tier()
+    assert terra_user_email(object(), tier) == _HUMAN
+    assert captured["tier"] is tier
 
 
 def test_terra_user_email_http_error_is_wrapped(monkeypatch):
     # A Sam HTTP error (e.g. 404 for an unregistered user) becomes a clear RuntimeError mentioning Sam,
     # not a bare requests.HTTPError.
-    monkeypatch.setattr(auth, "bearer_token", lambda creds: "tok")
-    monkeypatch.setattr(auth.requests, "get", lambda *a, **k: _FakeResp({}, status=404))
+    _patch_sam(monkeypatch, requests.HTTPError("404 error"))
     with pytest.raises(RuntimeError, match="Sam"):
-        terra_user_email(object(), "https://sam.example/")
+        terra_user_email(object(), _tier())
 
 
 # --- resolve_tier_identity ---
@@ -103,7 +113,7 @@ def test_resolve_identity_fails_when_sam_cannot_resolve(monkeypatch):
     # Credentials that are not a registered Terra user on this tier (e.g. wrong tier) still fail fast.
     monkeypatch.setattr(auth, "bearer_token", lambda creds: "tok")
     monkeypatch.setattr(auth, "active_identity_email", lambda creds: _PET)
-    monkeypatch.setattr(auth.requests, "get", lambda *a, **k: _FakeResp({}, status=401))
+    _patch_sam(monkeypatch, requests.HTTPError("401 error"))
     with pytest.raises(RuntimeError, match="Sam"):
         resolve_tier_identity(object(), _tier())
 
@@ -115,5 +125,5 @@ def test_resolve_identity_audit_lookup_is_best_effort(monkeypatch):
 
     monkeypatch.setattr(auth, "bearer_token", lambda creds: "tok")
     monkeypatch.setattr(auth, "active_identity_email", boom)
-    monkeypatch.setattr(auth.requests, "get", lambda *a, **k: _FakeResp({"email": _HUMAN}))
+    _patch_sam(monkeypatch, {"email": _HUMAN})
     assert resolve_tier_identity(object(), _tier()) == _HUMAN

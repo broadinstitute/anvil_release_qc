@@ -1,7 +1,8 @@
 {
-  "TdrQc.detailed_log": "${this.tdr_detailed_log}",
-  "TdrQc.qc_passed": "${this.tdr_qc_passed}",
-  "TdrQc.qc_report": "${this.tdr_qc_report}",
-  "TdrQc.workspace_name": "${this.tdr_workspace_name}",
-  "TdrQc.workspace_namespace": "${this.tdr_workspace_namespace}"
+  "TdrQc.tdr_detailed_log": "${this.tdr_detailed_log}",
+  "TdrQc.tdr_qc_exit_code": "${this.tdr_qc_exit_code}",
+  "TdrQc.tdr_qc_passed": "${this.tdr_qc_passed}",
+  "TdrQc.tdr_qc_report": "${this.tdr_qc_report}",
+  "TdrQc.tdr_workspace_name": "${this.tdr_workspace_name}",
+  "TdrQc.tdr_workspace_namespace": "${this.tdr_workspace_namespace}"
 }

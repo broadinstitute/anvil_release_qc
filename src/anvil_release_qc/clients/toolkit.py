@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 import requests
 from ops_utils.request_util import RunRequest
 from ops_utils.tdr_utils.tdr_api_utils import TDR
-from ops_utils.terra_util import TerraWorkspace
+from ops_utils.terra_util import Terra, TerraWorkspace
 
 from anvil_release_qc.config import ResolvedTier
 from anvil_release_qc.logging_setup import LOGGER_NAME, log_request, log_response
@@ -41,14 +41,21 @@ class _ProviderToken:
 
 
 class GuardedRunRequest(RunRequest):
-    """A ``RunRequest`` that pins the bearer token to one host, redacts its logs, and bounds requests."""
+    """A ``RunRequest`` that pins the bearer token to the tier's own service host(s), redacts its logs,
+    and bounds requests. ``also_allowed_base_urls`` adds further hosts of the same tier (e.g. Rawls for a
+    workspace whose other calls go to Firecloud Orchestration)."""
 
     def __init__(
-        self, token_provider: Callable[[], str], pinned_base_url: str, timeout: float = 60
+        self,
+        token_provider: Callable[[], str],
+        pinned_base_url: str,
+        timeout: float = 60,
+        also_allowed_base_urls: tuple[str, ...] = (),
     ) -> None:
         super().__init__(_ProviderToken(token_provider), max_retries=1)
         self._token_provider = token_provider
         self._host = urlsplit(pinned_base_url).netloc
+        self._allowed_hosts = {self._host} | {urlsplit(u).netloc for u in also_allowed_base_urls}
         self._timeout = timeout
 
     def create_headers(
@@ -80,7 +87,7 @@ class GuardedRunRequest(RunRequest):
 
         if "Authorization" in headers:
             target = urlsplit(uri)
-            if target.scheme != "https" or target.netloc != self._host:
+            if target.scheme != "https" or target.netloc not in self._allowed_hosts:
                 logger.warning(
                     "Refused to send a bearer token to %s://%s (expected https://%s).",
                     target.scheme,
@@ -128,6 +135,15 @@ def make_tdr(tier: ResolvedTier, token_provider: Callable[[], str], timeout: flo
     return tdr
 
 
+def make_sam(tier: ResolvedTier, token_provider: Callable[[], str], timeout: float = 60) -> Terra:
+    """A toolkit ``Terra`` for its Sam calls (``get_user_info``, ``get_snapshot_auth_domain``), with the
+    bearer token pinned to the tier's Sam host. (Its Rawls calls would be refused by the pin.)"""
+    sam_url = tier.url("sam")
+    terra = Terra(GuardedRunRequest(token_provider, sam_url, timeout), env=tier.name)
+    _assert_same_host(terra.sam_link, sam_url, "Sam")
+    return terra
+
+
 def make_terra_workspace(
     tier: ResolvedTier,
     token_provider: Callable[[], str],
@@ -135,10 +151,12 @@ def make_terra_workspace(
     name: str,
     timeout: float = 180,
 ) -> TerraWorkspace:
-    """A toolkit ``TerraWorkspace`` (Firecloud Orchestration), token pinned to the tier's host."""
+    """A toolkit ``TerraWorkspace``, token pinned to the tier's Firecloud Orchestration host (most calls)
+    and Rawls host (the workspace create, sent ``direct_to_rawls``)."""
     fc_url = tier.url("firecloud")
-    workspace = TerraWorkspace(
-        namespace, name, GuardedRunRequest(token_provider, fc_url, timeout), env=tier.name
-    )
+    rawls_url = tier.url("rawls")
+    guard = GuardedRunRequest(token_provider, fc_url, timeout, also_allowed_base_urls=(rawls_url,))
+    workspace = TerraWorkspace(namespace, name, guard, env=tier.name)
     _assert_same_host(workspace.terra_link, fc_url, "Terra (Firecloud Orchestration)")
+    _assert_same_host(workspace.rawls_link, rawls_url, "Rawls")
     return workspace
