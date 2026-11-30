@@ -134,6 +134,18 @@ anvil-release-qc tdr-qc --snapshot-id <tdr-snapshot-id> --tier prod --verify-aut
 Every command exits **`0` on PASS** and **non-zero on failure**, so it gates cleanly in scripts and
 workflows.
 
+### Loading a release's data table
+
+`load-release-table` reads the release-tracking Google Sheet and upserts every snapshot marked `1` in
+`anvil<N>` into table `anvil<N>_qc` (default workspace `anvil-developer-work/anvil_release_qc`). It reads
+the sheet as the ops Sheets service account (key from Secret Manager); see
+**[`docs/release_table.md`](docs/release_table.md)**.
+
+```bash
+anvil-release-qc load-release-table --release 16 --dry-run   # log the rows only
+anvil-release-qc load-release-table --release 16             # upload anvil16_qc
+```
+
 ### Batch execution across many datasets
 
 A release can carry **hundreds** of datasets. The separate **`qc-batch-runner`** CLI (a "meta-pipeline")
@@ -283,6 +295,7 @@ ruff check . && ruff format --check .   # lint + format
 - [`docs/services.md`](docs/services.md) — service registry (repos, OpenAPI specs, per-tier URLs).
 - [`docs/export_import_flow.md`](docs/export_import_flow.md) — the resolved ADE→Terra export/import API flow.
 - [`docs/tdr_export_flow.md`](docs/tdr_export_flow.md) — the resolved TDR-direct→Terra export/import API flow (`tdr-qc`).
+- [`docs/release_table.md`](docs/release_table.md) — `load-release-table`: build a release's `anvil<N>_qc` table from the tracking sheet.
 - [`docs/qc_batch_runner.md`](docs/qc_batch_runner.md) — `qc-batch-runner`: batch execution of a QC pipeline over many snapshots.
 - [`docs/comparison.md`](docs/comparison.md) — what the comparisons check, and their limits.
 - [`docs/risk_register.md`](docs/risk_register.md) — tracked project risks (incl. R8, the DMI risk).

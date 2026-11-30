@@ -1,0 +1,256 @@
+"""load-release-table: sheet parsing, the upsert payload, and the CLI wiring (no network)."""
+
+import logging
+
+import pytest
+from typer.testing import CliRunner
+
+from anvil_release_qc import cli
+from anvil_release_qc.release_table import (
+    ReleaseSheetError,
+    build_release_table,
+    load_release_table,
+    spreadsheet_id,
+)
+
+HEADERS = [
+    "Snapshot Name (duplicate, invalid name)",
+    "Dataset Name",
+    "Dataset ID",
+    "Snapshot UUID",
+    "Google Project ID",
+    "Created",
+    "Retracted",
+    "Schema Version",
+    '"Broad\'s Comment (not necessarily complete)"',
+    "Active Count",
+    "Overridden?",
+    "Overrides?",
+    "First Release",
+    "Public",
+    '"UCSC\'s Comment (unreliable, deprecated as of 8/5/26)"',
+    "Link to conversation or ticket",
+    "Anvil1",
+    "Anvil15",
+    "Anvil16",
+]
+
+
+def _row(name, uuid, schema="v2", first="anvil5", public="1", anvil1="", anvil15="", anvil16=""):
+    values = dict.fromkeys(HEADERS, "")
+    values.update(
+        {
+            HEADERS[0]: name,
+            "Snapshot UUID": uuid,
+            "Schema Version": schema,
+            "First Release": first,
+            "Public": public,
+            "Anvil1": anvil1,
+            "Anvil15": anvil15,
+            "Anvil16": anvil16,
+        }
+    )
+    return [values[h] for h in HEADERS]
+
+
+def _sheet(*rows):
+    return [["AnVIL release tracking"], HEADERS, *rows]
+
+
+SHEET = _sheet(
+    _row("ANVIL_a", "uuid-a", anvil15="1", anvil16="1"),
+    _row("ANVIL_b", "uuid-b", public="0", anvil16="1"),
+    _row("ANVIL_c", "uuid-c", anvil15="1"),
+    _row("ANVIL_d", "uuid-d", anvil16="0"),
+)
+
+
+def test_selects_rows_marked_1_and_maps_columns():
+    table = build_release_table(SHEET, 16)
+    assert table.table_name == "anvil16_qc"
+    assert table.id_column == "anvil16_qc_id"
+    assert table.rows == [
+        {
+            "anvil16_qc_id": "uuid-a",
+            "catalog": "anvil16",
+            "snapshot_id": "uuid-a",
+            "snapshot_name": "ANVIL_a",
+            "first_release": "anvil5",
+            "public": "1",
+            "schema_version": "v2",
+        },
+        {
+            "anvil16_qc_id": "uuid-b",
+            "catalog": "anvil16",
+            "snapshot_id": "uuid-b",
+            "snapshot_name": "ANVIL_b",
+            "first_release": "anvil5",
+            "public": "0",
+            "schema_version": "v2",
+        },
+    ]
+
+
+def test_upsert_payload_uses_table_id_column():
+    table = build_release_table(SHEET, 15)
+    payload = table.upsert_payload()
+    assert list(payload) == ["anvil15_qc"]
+    assert payload["anvil15_qc"]["table_id_column"] == "anvil15_qc_id"
+    assert [r["snapshot_id"] for r in payload["anvil15_qc"]["row_data"]] == ["uuid-a", "uuid-c"]
+
+
+def test_short_rows_are_padded():
+    # The Sheets API drops trailing empty cells, so a row can be shorter than the header.
+    short = _row("ANVIL_e", "uuid-e", anvil16="1")
+    table = build_release_table(_sheet(short, _row("ANVIL_f", "uuid-f")[:5]), 16)
+    assert [r["snapshot_id"] for r in table.rows] == ["uuid-e"]
+
+
+def test_unknown_release_column_fails():
+    with pytest.raises(ReleaseSheetError, match="Anvil17"):
+        build_release_table(SHEET, 17)
+
+
+def test_release_with_no_rows_fails():
+    with pytest.raises(ReleaseSheetError, match="No rows have Anvil1 set to 1"):
+        build_release_table(SHEET, 1)
+
+
+def test_missing_uuid_fails():
+    sheet = _sheet(_row("ANVIL_a", "uuid-a", anvil16="1"), _row("ANVIL_x", "", anvil16="1"))
+    with pytest.raises(ReleaseSheetError, match="row 4 .*no Snapshot UUID"):
+        build_release_table(sheet, 16)
+
+
+def test_duplicate_uuid_fails():
+    sheet = _sheet(_row("ANVIL_a", "uuid-a", anvil16="1"), _row("ANVIL_a2", "uuid-a", anvil16="1"))
+    with pytest.raises(ReleaseSheetError, match="repeats Snapshot UUID uuid-a"):
+        build_release_table(sheet, 16)
+
+
+def test_missing_qc_column_fails():
+    sheet = [[], [h for h in HEADERS if h != "Public"]]
+    with pytest.raises(ReleaseSheetError, match="'Public' not found"):
+        build_release_table(sheet, 16)
+
+
+def test_spreadsheet_id_accepts_url_or_id():
+    url = "https://docs.google.com/spreadsheets/d/1yYiB3TrX0wvLCHvtWY1GTZZcAf5MmMREgn52OKCHsqs/edit?gid=1#gid=1"
+    assert spreadsheet_id(url) == "1yYiB3TrX0wvLCHvtWY1GTZZcAf5MmMREgn52OKCHsqs"
+    assert spreadsheet_id(" abc123 ") == "abc123"
+
+
+class _FakeWorkspace:
+    billing_project = "anvil-developer-work"
+    workspace_name = "anvil_release_qc"
+
+    def __init__(self):
+        self.uploads = []
+
+    def upload_metadata_with_batch_upsert(self, table_data, force=False):
+        self.uploads.append((table_data, force))
+
+
+def test_load_uploads_payload():
+    ws = _FakeWorkspace()
+    table = load_release_table(16, workspace=ws, values=SHEET)
+    assert ws.uploads == [(table.upsert_payload(), False)]
+
+
+def test_dry_run_uploads_nothing():
+    ws = _FakeWorkspace()
+    load_release_table(16, workspace=ws, values=SHEET, dry_run=True)
+    assert ws.uploads == []
+
+
+@pytest.fixture
+def no_log_setup(monkeypatch, tmp_path):
+    """Keep the CLI from reconfiguring the shared package logger (other tests rely on caplog)."""
+    monkeypatch.setattr(
+        cli, "setup_logging", lambda *a, **k: (logging.getLogger("test"), tmp_path / "x.log")
+    )
+    monkeypatch.setattr(cli, "log_run_start", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "credentials_for_tier", lambda tier: "CREDS")
+    monkeypatch.setattr(cli, "resolve_tier_identity", lambda creds, tier: "me@example.org")
+
+
+def test_cli_dry_run_defaults(monkeypatch, no_log_setup):
+    seen = {}
+
+    def fake_load(release, **kwargs):
+        seen.update(release=release, **kwargs)
+
+    monkeypatch.setattr(cli, "load_release_table", fake_load)
+    result = CliRunner().invoke(cli.app, ["load-release-table", "--release", "16", "--dry-run"])
+    assert result.exit_code == 0, result.output
+    assert seen == {
+        "release": 16,
+        "sheet": "1yYiB3TrX0wvLCHvtWY1GTZZcAf5MmMREgn52OKCHsqs",
+        "worksheet": "AnVIL Prod",
+        "workspace": None,
+        "dry_run": True,
+        "sheets_sa_secret": "projects/ops-team-metrics/secrets/sheets_sa/versions/latest",
+        "secret_credentials": "CREDS",
+    }
+
+
+def test_cli_sheet_error_exits_1(monkeypatch, no_log_setup):
+
+    def boom(release, **kwargs):
+        raise ReleaseSheetError("No rows have Anvil99 set to 1; nothing to load.")
+
+    monkeypatch.setattr(cli, "load_release_table", boom)
+    result = CliRunner().invoke(cli.app, ["load-release-table", "-r", "99", "--dry-run"])
+    assert result.exit_code == 1
+    assert "Anvil99" in result.output
+
+
+def test_sheet_read_uses_service_account_from_secret(monkeypatch):
+    import sys
+    import types
+
+    from anvil_release_qc import release_table
+
+    calls = {}
+
+    class FakeSecretClient:
+        def __init__(self, credentials=None):
+            calls["secret_credentials"] = credentials
+
+        def access_secret_version(self, name):
+            calls["secret"] = name
+            data = (
+                b'{"type": "service_account", "client_email": "sa@example.iam.gserviceaccount.com"}'
+            )
+            return types.SimpleNamespace(payload=types.SimpleNamespace(data=data))
+
+    secretmanager = types.SimpleNamespace(SecretManagerServiceClient=FakeSecretClient)
+    monkeypatch.setitem(sys.modules, "google.cloud.secretmanager", secretmanager)
+    monkeypatch.setattr("google.cloud.secretmanager", secretmanager, raising=False)
+
+    def fake_read(sheet, worksheet, service_account_info=None):
+        calls["sa_info"] = service_account_info
+        return SHEET
+
+    monkeypatch.setattr(release_table, "read_worksheet_values", fake_read)
+    table = load_release_table(
+        16, dry_run=True, sheets_sa_secret="projects/p/secrets/s/versions/1", secret_credentials="C"
+    )
+    assert len(table.rows) == 2
+    assert calls["secret"] == "projects/p/secrets/s/versions/1"
+    assert calls["secret_credentials"] == "C"
+    assert calls["sa_info"]["client_email"] == "sa@example.iam.gserviceaccount.com"
+
+
+def test_empty_secret_reads_with_adc(monkeypatch):
+    from anvil_release_qc import release_table
+
+    seen = {}
+
+    def fake_read(sheet, worksheet, service_account_info=None):
+        seen["sa_info"] = service_account_info
+        return SHEET
+
+    monkeypatch.setattr(release_table, "read_worksheet_values", fake_read)
+    load_release_table(16, dry_run=True, sheets_sa_secret="")
+    assert seen["sa_info"] is None
