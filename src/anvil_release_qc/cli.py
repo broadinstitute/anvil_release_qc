@@ -4,6 +4,8 @@ anvil-release-qc ade-qc --snapshot-id <id> [--tier dev|prod] [--catalog <cat>] [
     [--dry-run] [--verify-auth]
 anvil-release-qc tdr-qc --snapshot-id <id> [--tier dev|prod] [--dry-run] [--verify-auth]
 anvil-release-qc azul-login [--tier dev|prod] [--azul-token-bucket <b>] [--from-curl] [--no-open]
+anvil-release-qc load-release-table --release <N> [--sheet <id|url>] [--worksheet <tab>] \
+    [--billing-project <ns>] [--workspace-name <name>] [--dry-run]
 
 Every command also takes [--billing-project <p>] [--billing-google-project-id <id>] (prod defaults:
 anvil-developer-work / terra-ec38e08d) and an optional local [--config path] (see config.py).
@@ -18,7 +20,8 @@ from typing import Optional
 
 import typer
 
-from anvil_release_qc.auth import credentials_for_tier, resolve_tier_identity
+from anvil_release_qc import __version__
+from anvil_release_qc.auth import bearer_token, credentials_for_tier, resolve_tier_identity
 from anvil_release_qc.azul_auth import (
     DEFAULT_AZUL_TOKEN_BUCKET,
     AzulReindexingError,
@@ -30,13 +33,23 @@ from anvil_release_qc.azul_auth import (
     write_azul_token,
 )
 from anvil_release_qc.bigquery import BigQueryAccessError
+from anvil_release_qc.clients.toolkit import make_terra_workspace
 from anvil_release_qc.config import (
     DEFAULT_BILLING,
     DEFAULT_CONFIG_PATH,
     DEFAULT_TIER,
     resolve_settings,
 )
+from anvil_release_qc.logging_setup import log_run_start, setup_logging
 from anvil_release_qc.pipeline import run_ade_qc, run_tdr_qc
+from anvil_release_qc.release_table import (
+    DEFAULT_SPREADSHEET_ID,
+    DEFAULT_WORKSHEET,
+    DEFAULT_WORKSPACE_NAME,
+    DEFAULT_WORKSPACE_NAMESPACE,
+    ReleaseSheetError,
+    load_release_table,
+)
 from anvil_release_qc.safety import SafetyError
 
 app = typer.Typer(
@@ -279,6 +292,68 @@ def azul_login(
         f"Stored token for {info.get('email')} at {token_uri} (expires in ~{minutes} min).",
         fg=typer.colors.GREEN,
     )
+
+
+@app.command("load-release-table")
+def load_release_table_cmd(
+    release: int = typer.Option(
+        ..., "--release", "-r", min=1, help="AnVIL release number, e.g. 16 for the Anvil16 column."
+    ),
+    sheet: str = typer.Option(
+        DEFAULT_SPREADSHEET_ID,
+        "--sheet",
+        help="Release-tracking Google Sheet: spreadsheet id or URL.",
+    ),
+    worksheet: str = typer.Option(DEFAULT_WORKSHEET, "--worksheet", help="Tab to read."),
+    billing_project: str = typer.Option(
+        DEFAULT_WORKSPACE_NAMESPACE,
+        "--billing-project",
+        "--workspace-namespace",
+        help="Terra billing project (namespace) of the workspace to load the table into.",
+    ),
+    workspace_name: str = typer.Option(
+        DEFAULT_WORKSPACE_NAME, "--workspace-name", help="Terra workspace to load the table into."
+    ),
+    tier: Optional[str] = TIER_OPT,
+    config: Optional[Path] = CONFIG_OPT,
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Read the sheet and log the rows; upload nothing."
+    ),
+) -> None:
+    """Load a release's snapshots from the release-tracking sheet into the anvil<N>_qc data table.
+
+    Reads every row with Anvil<N> = 1 on the sheet's tab and upserts it into table anvil<N>_qc
+    (id column anvil<N>_qc_id = the snapshot id; plus catalog = anvil<N>, first_release, public,
+    schema_version, snapshot_id, snapshot_name). Existing rows are updated, never deleted.
+    """
+    resolved = resolve_settings(config, tier, require=())  # billing is unused here
+    _logger, log_file = setup_logging(Path("logs"), resolved.name, f"anvil{release}_table")
+    log_run_start(
+        _logger,
+        version=__version__,
+        command="load-release-table",
+        tier=resolved.name,
+        release=release,
+        worksheet=worksheet,
+        workspace=f"{billing_project}/{workspace_name}",
+        dry_run=dry_run,
+    )
+    workspace = None
+    if not dry_run:
+        creds = credentials_for_tier(resolved)
+        resolve_tier_identity(creds, resolved)
+        workspace = make_terra_workspace(
+            resolved, lambda: bearer_token(creds), billing_project, workspace_name
+        )
+    try:
+        load_release_table(
+            release, sheet=sheet, worksheet=worksheet, workspace=workspace, dry_run=dry_run
+        )
+    except ReleaseSheetError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        _logger.error("%s", exc)
+        raise typer.Exit(1) from exc
+    _logger.info("Detailed log: %s", log_file)
 
 
 if __name__ == "__main__":

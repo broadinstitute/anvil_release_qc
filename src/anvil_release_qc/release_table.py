@@ -1,0 +1,195 @@
+"""Load one AnVIL release's snapshots from the release-tracking Google Sheet into a Terra data table.
+
+The sheet (default: ``DEFAULT_SPREADSHEET_ID``, tab ``AnVIL Prod``) has one row per TDR snapshot, with its
+headers in row 2 and one ``Anvil<N>`` column per release (``Anvil1`` ... ``Anvil16`` ..., a new one per
+release). A ``1`` in ``Anvil<N>`` means the snapshot is in release N.
+
+For release N this reads every row marked ``1`` in ``Anvil<N>`` and upserts it into the table
+``anvil<N>_qc`` of the given workspace (default ``anvil-developer-work/anvil_release_qc``), keyed by
+``anvil<N>_qc_id`` = the snapshot id -- the table the QC workflows and ``qc-batch-runner`` run against.
+Reading the sheet uses pyops ``GoogleSheets``; the upload uses pyops
+``TerraWorkspace.upload_metadata_with_batch_upsert`` (an upsert: existing rows are updated, never deleted).
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass
+from typing import Optional
+
+logger = logging.getLogger("anvil_release_qc")
+
+DEFAULT_SPREADSHEET_ID = "1yYiB3TrX0wvLCHvtWY1GTZZcAf5MmMREgn52OKCHsqs"
+DEFAULT_WORKSHEET = "AnVIL Prod"
+DEFAULT_WORKSPACE_NAMESPACE = "anvil-developer-work"
+DEFAULT_WORKSPACE_NAME = "anvil_release_qc"
+# The sheet's header row (1-based); row 1 above it is a title/grouping row.
+HEADER_ROW = 2
+
+# Output column -> the sheet header it comes from. Headers are matched exactly, or on the text before
+# any parenthetical note (e.g. "Snapshot Name (duplicate, invalid name)" matches "Snapshot Name"),
+# ignoring case and surrounding quotes/whitespace -- so editing a header's note doesn't break the load.
+SHEET_COLUMNS = {
+    "snapshot_id": "Snapshot UUID",
+    "snapshot_name": "Snapshot Name",
+    "first_release": "First Release",
+    "public": "Public",
+    "schema_version": "Schema Version",
+}
+
+
+class ReleaseSheetError(ValueError):
+    """The sheet doesn't have the expected layout, or the release's rows are unusable."""
+
+
+@dataclass(frozen=True)
+class ReleaseTable:
+    """The Terra data table for one release: its name, id column, and rows (ready to upsert)."""
+
+    release: int
+    rows: list[dict]
+
+    @property
+    def table_name(self) -> str:
+        return f"anvil{self.release}_qc"
+
+    @property
+    def id_column(self) -> str:
+        return f"{self.table_name}_id"
+
+    def upsert_payload(self) -> dict:
+        """The ``table_data`` argument for pyops ``upload_metadata_with_batch_upsert``."""
+        return {self.table_name: {"table_id_column": self.id_column, "row_data": self.rows}}
+
+
+def spreadsheet_id(sheet: str) -> str:
+    """Accept a spreadsheet id or a full Google Sheets URL and return the id."""
+    match = re.search(r"/spreadsheets/d/([A-Za-z0-9_-]+)", sheet)
+    return match.group(1) if match else sheet.strip()
+
+
+def _normalize(header: str) -> str:
+    return header.strip().strip('"').strip().lower()
+
+
+def _find_column(headers: list[str], wanted: str) -> int:
+    """Index of the header matching ``wanted`` (exactly, else on the text before any ``(note)``)."""
+    target = _normalize(wanted)
+    normalized = [_normalize(h) for h in headers]
+    if target in normalized:
+        return normalized.index(target)
+    for i, header in enumerate(normalized):
+        if header.split("(", 1)[0].strip() == target:
+            return i
+    raise ReleaseSheetError(
+        f"Column {wanted!r} not found in the sheet's header row (row {HEADER_ROW}). "
+        f"Headers found: {[h for h in headers if h.strip()]}"
+    )
+
+
+def build_release_table(values: list[list[str]], release: int) -> ReleaseTable:
+    """Build release ``release``'s table from the worksheet's cell values (``Worksheet.get_all_values()``).
+
+    Selects the rows whose ``Anvil<release>`` cell is ``1`` and keeps only the QC columns. Raises
+    ``ReleaseSheetError`` if the layout is unexpected, a selected row has no snapshot UUID, or a snapshot
+    UUID appears twice -- a release must never be silently loaded with a dataset missing.
+    """
+    if release < 1:
+        raise ReleaseSheetError(f"Release must be a positive integer, got {release}.")
+    if len(values) < HEADER_ROW:
+        raise ReleaseSheetError(f"The worksheet has fewer than {HEADER_ROW} rows; no header row.")
+    headers = values[HEADER_ROW - 1]
+    release_col = _find_column(headers, f"Anvil{release}")
+    source_cols = {out: _find_column(headers, header) for out, header in SHEET_COLUMNS.items()}
+
+    table = ReleaseTable(release=release, rows=[])
+    catalog = f"anvil{release}"
+    problems: list[str] = []
+    seen: dict[str, int] = {}
+    for row_number, row in enumerate(values[HEADER_ROW:], start=HEADER_ROW + 1):
+
+        def cell(col: int, row=row) -> str:
+            return row[col].strip() if col < len(row) else ""
+
+        if cell(release_col) != "1":
+            continue
+        record = {out: cell(col) for out, col in source_cols.items()}
+        snapshot_id = record["snapshot_id"]
+        if not snapshot_id:
+            problems.append(
+                f"row {row_number} ({record['snapshot_name'] or 'no name'}) has no Snapshot UUID"
+            )
+            continue
+        if snapshot_id in seen:
+            problems.append(
+                f"row {row_number} repeats Snapshot UUID {snapshot_id} (first on row {seen[snapshot_id]})"
+            )
+            continue
+        seen[snapshot_id] = row_number
+        table.rows.append({table.id_column: snapshot_id, "catalog": catalog, **record})
+
+    if problems:
+        raise ReleaseSheetError(
+            f"Cannot load release {release} (column Anvil{release}): "
+            + "; ".join(problems)
+            + ". Fix the sheet and rerun."
+        )
+    if not table.rows:
+        raise ReleaseSheetError(f"No rows have Anvil{release} set to 1; nothing to load.")
+    return table
+
+
+def read_worksheet_values(sheet: str, worksheet: str) -> list[list[str]]:
+    """Read every cell of the worksheet as text, via pyops ``GoogleSheets`` (Google ADC; needs the
+    Sheets scope -- see docs/release_table.md)."""
+    from ops_utils.google_sheets_util import (
+        GoogleSheets,
+    )  # imported here: only this command needs gspread
+
+    sheets = GoogleSheets()
+    ws = sheets.gc.open_by_key(spreadsheet_id(sheet)).worksheet(worksheet)
+    # get_all_values, not GoogleSheets.get_worksheet_as_dict: the headers are in row 2, not row 1, and
+    # get_all_records rejects the sheet's blank/duplicate header cells.
+    return ws.get_all_values()
+
+
+def load_release_table(
+    release: int,
+    *,
+    sheet: str = DEFAULT_SPREADSHEET_ID,
+    worksheet: str = DEFAULT_WORKSHEET,
+    workspace=None,
+    dry_run: bool = False,
+    values: Optional[list[list[str]]] = None,
+) -> ReleaseTable:
+    """Read release ``release`` from the sheet and (unless ``dry_run``) upsert it into ``workspace``
+    (a pyops ``TerraWorkspace``). ``values`` skips the sheet read (tests)."""
+    if values is None:
+        logger.info("Reading worksheet %r of spreadsheet %s", worksheet, spreadsheet_id(sheet))
+        values = read_worksheet_values(sheet, worksheet)
+    table = build_release_table(values, release)
+    logger.info("Release %d: %d snapshot(s) marked in Anvil%d.", release, len(table.rows), release)
+    for row in table.rows:
+        logger.info("  %s  %s", row["snapshot_id"], row["snapshot_name"])
+
+    if dry_run:
+        logger.info("Dry run: not uploading table %r.", table.table_name)
+        return table
+    if workspace is None:
+        raise ValueError("workspace is required unless dry_run=True")
+    logger.info(
+        "Upserting %d row(s) into table %r of workspace %s/%s",
+        len(table.rows),
+        table.table_name,
+        workspace.billing_project,
+        workspace.workspace_name,
+    )
+    workspace.upload_metadata_with_batch_upsert(table.upsert_payload())
+    logger.info(
+        "Release table uploaded: %s/%s table %s",
+        workspace.billing_project,
+        workspace.workspace_name,
+        table.table_name,
+    )
+    return table
