@@ -196,9 +196,7 @@ def load_release_table(
         logger.info("Reading worksheet %r of spreadsheet %s", worksheet, spreadsheet_id(sheet))
         values = read_worksheet_values(sheet, worksheet, sa_info)
     table = build_release_table(values, release)
-    logger.info("Release %d: %d snapshot(s) marked in Anvil%d.", release, len(table.rows), release)
-    for row in table.rows:
-        logger.info("  %s  %s", row["snapshot_id"], row["snapshot_name"])
+    logger.info("Release %d: %d snapshot(s) marked in anvil%d.", release, len(table.rows), release)
 
     if dry_run:
         logger.info("Dry run: not uploading table %r.", table.table_name)

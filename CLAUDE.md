@@ -22,8 +22,8 @@ prod billing defaults), `auth` (ADC per tier + Sam-resolved Terra user, logged),
   (`importJob` `filetype: tdrexport`, `tdrSyncPermissions: false`) → the **same** QC — for very large
   datasets that fail ADE export.
 
-**`load-release-table`** (`wdl/load_release_table.wdl`, [`docs/release_table.md`](docs/release_table.md))
-builds a release's `anvil<N>_qc` data table from the release-tracking Google Sheet (rows with
+**`load-release-table`** ([`docs/release_table.md`](docs/release_table.md); **local-only** — no WDL, because
+the Terra workspace's VPC Service Controls perimeter blocks the Sheets API) builds a release's `anvil<N>_qc` data table from the release-tracking Google Sheet (rows with
 `Anvil<N>` = 1, via pyops `GoogleSheets` + `upload_metadata_with_batch_upsert`).
 
 The standalone `compare` (re-QC an existing workspace) and `compare-ingest` (`ADSW → TDR` ingestion

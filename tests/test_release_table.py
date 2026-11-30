@@ -164,11 +164,9 @@ def test_dry_run_uploads_nothing():
 
 
 @pytest.fixture
-def no_log_setup(monkeypatch, tmp_path):
+def no_log_setup(monkeypatch):
     """Keep the CLI from reconfiguring the shared package logger (other tests rely on caplog)."""
-    monkeypatch.setattr(
-        cli, "setup_logging", lambda *a, **k: (logging.getLogger("test"), tmp_path / "x.log")
-    )
+    monkeypatch.setattr(cli, "setup_simple_logging", lambda: logging.getLogger("test"))
     monkeypatch.setattr(cli, "log_run_start", lambda *a, **k: None)
     monkeypatch.setattr(cli, "credentials_for_tier", lambda tier: "CREDS")
     monkeypatch.setattr(cli, "resolve_tier_identity", lambda creds, tier: "me@example.org")
@@ -194,7 +192,7 @@ def test_cli_dry_run_defaults(monkeypatch, no_log_setup):
     }
 
 
-def test_cli_sheet_error_exits_1(monkeypatch, no_log_setup):
+def test_cli_sheet_error_exits_1(monkeypatch, no_log_setup, caplog):
 
     def boom(release, **kwargs):
         raise ReleaseSheetError("No rows have Anvil99 set to 1; nothing to load.")
@@ -202,7 +200,7 @@ def test_cli_sheet_error_exits_1(monkeypatch, no_log_setup):
     monkeypatch.setattr(cli, "load_release_table", boom)
     result = CliRunner().invoke(cli.app, ["load-release-table", "-r", "99", "--dry-run"])
     assert result.exit_code == 1
-    assert "Anvil99" in result.output
+    assert "Anvil99" in caplog.text
 
 
 def test_sheet_read_uses_service_account_from_secret(monkeypatch):

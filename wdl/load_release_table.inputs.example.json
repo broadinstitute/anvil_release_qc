@@ -1,7 +1,0 @@
-{
-  "LoadReleaseTable.release": 16,
-  "LoadReleaseTable.billing_project": "anvil-developer-work",
-  "LoadReleaseTable.workspace_name": "anvil_release_qc",
-  "LoadReleaseTable.dry_run": true,
-  "LoadReleaseTable.docker": "us-central1-docker.pkg.dev/operations-portal-427515/anvil-qc/anvil-release-qc:0.4.0"
-}

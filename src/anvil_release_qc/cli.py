@@ -40,7 +40,7 @@ from anvil_release_qc.config import (
     DEFAULT_TIER,
     resolve_settings,
 )
-from anvil_release_qc.logging_setup import log_run_start, setup_logging
+from anvil_release_qc.logging_setup import log_run_start, setup_simple_logging
 from anvil_release_qc.pipeline import run_ade_qc, run_tdr_qc
 from anvil_release_qc.release_table import (
     DEFAULT_SHEETS_SA_SECRET,
@@ -334,7 +334,7 @@ def load_release_table_cmd(
     schema_version, snapshot_id, snapshot_name). Existing rows are updated, never deleted.
     """
     resolved = resolve_settings(config, tier, require=())  # billing is unused here
-    _logger, log_file = setup_logging(Path("logs"), resolved.name, f"anvil{release}_table")
+    _logger = setup_simple_logging()
     log_run_start(
         _logger,
         version=__version__,
@@ -363,10 +363,8 @@ def load_release_table_cmd(
             secret_credentials=creds,
         )
     except ReleaseSheetError as exc:
-        typer.secho(str(exc), fg=typer.colors.RED, err=True)
         _logger.error("%s", exc)
         raise typer.Exit(1) from exc
-    _logger.info("Detailed log: %s", log_file)
 
 
 if __name__ == "__main__":
