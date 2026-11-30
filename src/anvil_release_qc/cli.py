@@ -5,7 +5,7 @@ anvil-release-qc ade-qc --snapshot-id <id> [--tier dev|prod] [--catalog <cat>] [
 anvil-release-qc tdr-qc --snapshot-id <id> [--tier dev|prod] [--dry-run] [--verify-auth]
 anvil-release-qc azul-login [--tier dev|prod] [--azul-token-bucket <b>] [--from-curl] [--no-open]
 anvil-release-qc load-release-table --release <N> [--sheet <id|url>] [--worksheet <tab>] \
-    [--billing-project <ns>] [--workspace-name <name>] [--dry-run]
+    [--billing-project <ns>] [--workspace-name <name>] [--sheets-sa-secret <secret>] [--dry-run]
 
 Every command also takes [--billing-project <p>] [--billing-google-project-id <id>] (prod defaults:
 anvil-developer-work / terra-ec38e08d) and an optional local [--config path] (see config.py).
@@ -43,6 +43,7 @@ from anvil_release_qc.config import (
 from anvil_release_qc.logging_setup import log_run_start, setup_logging
 from anvil_release_qc.pipeline import run_ade_qc, run_tdr_qc
 from anvil_release_qc.release_table import (
+    DEFAULT_SHEETS_SA_SECRET,
     DEFAULT_SPREADSHEET_ID,
     DEFAULT_WORKSHEET,
     DEFAULT_WORKSPACE_NAME,
@@ -305,6 +306,12 @@ def load_release_table_cmd(
         help="Release-tracking Google Sheet: spreadsheet id or URL.",
     ),
     worksheet: str = typer.Option(DEFAULT_WORKSHEET, "--worksheet", help="Tab to read."),
+    sheets_sa_secret: str = typer.Option(
+        DEFAULT_SHEETS_SA_SECRET,
+        "--sheets-sa-secret",
+        help="Secret Manager secret version holding the service account key used to read the sheet "
+        "(the sheet must be shared with that account). Pass '' to read it as your own ADC instead.",
+    ),
     billing_project: str = typer.Option(
         DEFAULT_WORKSPACE_NAMESPACE,
         "--billing-project",
@@ -338,16 +345,22 @@ def load_release_table_cmd(
         workspace=f"{billing_project}/{workspace_name}",
         dry_run=dry_run,
     )
+    creds = credentials_for_tier(resolved)
+    resolve_tier_identity(creds, resolved)
     workspace = None
     if not dry_run:
-        creds = credentials_for_tier(resolved)
-        resolve_tier_identity(creds, resolved)
         workspace = make_terra_workspace(
             resolved, lambda: bearer_token(creds), billing_project, workspace_name
         )
     try:
         load_release_table(
-            release, sheet=sheet, worksheet=worksheet, workspace=workspace, dry_run=dry_run
+            release,
+            sheet=sheet,
+            worksheet=worksheet,
+            workspace=workspace,
+            dry_run=dry_run,
+            sheets_sa_secret=sheets_sa_secret,
+            secret_credentials=creds,
         )
     except ReleaseSheetError as exc:
         typer.secho(str(exc), fg=typer.colors.RED, err=True)

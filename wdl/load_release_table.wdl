@@ -9,8 +9,10 @@ version 1.0
 # catalog (= anvil<release>), first_release, public, schema_version, snapshot_id, snapshot_name. An
 # upsert: existing rows are updated, never deleted. See docs/release_table.md.
 #
-# The runtime identity (the submitter's pet service account) must be able to READ the sheet and WRITE
-# the workspace's data tables. The task fails (no outputs) if the sheet can't be read, the release has
+# The sheet is read as the ops Sheets service account (google-sheets-sa@ops-team-metrics), whose key is
+# in Secret Manager (sheets_sa_secret); the sheet must be shared with it. The runtime identity (the
+# submitter's pet service account) must be able to ACCESS that secret and WRITE the workspace's data
+# tables. The task fails (no outputs) if the sheet can't be read, the release has
 # no rows, or a selected row has no/duplicate Snapshot UUID; the full log is on the task's stderr.
 
 workflow LoadReleaseTable {
@@ -18,6 +20,7 @@ workflow LoadReleaseTable {
         Int release
         String sheet = "1yYiB3TrX0wvLCHvtWY1GTZZcAf5MmMREgn52OKCHsqs"
         String worksheet = "AnVIL Prod"
+        String sheets_sa_secret = "projects/ops-team-metrics/secrets/sheets_sa/versions/latest"
         String billing_project = "anvil-developer-work"
         String workspace_name = "anvil_release_qc"
         Boolean dry_run = false
@@ -29,6 +32,7 @@ workflow LoadReleaseTable {
             release = release,
             sheet = sheet,
             worksheet = worksheet,
+            sheets_sa_secret = sheets_sa_secret,
             billing_project = billing_project,
             workspace_name = workspace_name,
             dry_run = dry_run,
@@ -43,6 +47,7 @@ workflow LoadReleaseTable {
         release: "AnVIL release number, e.g. 16 loads the rows with Anvil16 = 1 into table anvil16_qc."
         sheet: "Release-tracking Google Sheet (spreadsheet id or URL). Default: the AnVIL release tracking sheet."
         worksheet: "Tab of the sheet to read. Default AnVIL Prod."
+        sheets_sa_secret: "Secret Manager secret version with the key of the service account that reads the sheet. Default: the ops Sheets service account (google-sheets-sa@ops-team-metrics)."
         billing_project: "Terra billing project (namespace) of the workspace to load the table into. Default anvil-developer-work."
         workspace_name: "Terra workspace to load the table into. Default anvil_release_qc."
         dry_run: "Read the sheet and log the rows; upload nothing."
@@ -55,6 +60,7 @@ task load_release_table {
         Int release
         String sheet
         String worksheet
+        String sheets_sa_secret
         String billing_project
         String workspace_name
         Boolean dry_run
@@ -69,6 +75,7 @@ task load_release_table {
             --release ~{release} \
             --sheet "~{sheet}" \
             --worksheet "~{worksheet}" \
+            --sheets-sa-secret "~{sheets_sa_secret}" \
             --billing-project "~{billing_project}" \
             --workspace-name "~{workspace_name}" \
             ~{true="--dry-run" false="" dry_run} \

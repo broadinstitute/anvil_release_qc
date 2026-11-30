@@ -8,9 +8,11 @@ doesn't have to be assembled by hand.
 
 1. Opens the sheet (default
    [`1yYiB3TrX0wvLCHvtWY1GTZZcAf5MmMREgn52OKCHsqs`](https://docs.google.com/spreadsheets/d/1yYiB3TrX0wvLCHvtWY1GTZZcAf5MmMREgn52OKCHsqs/edit?gid=187179274#gid=187179274))
-   and reads the **`AnVIL Prod`** tab with pyops `GoogleSheets`. The headers are in **row 2**.
-2. Selects every row whose **`Anvil<N>`** column is exactly `1` (`Anvil1` ... `Anvil16` ..., one column
-   per release).
+   and reads the **`AnVIL Prod`** tab with pyops `GoogleSheets`, as the ops Sheets service account (see
+   [Access](#access)). The headers are in **row 2**.
+2. Selects every row whose **`anvil<N>`** column is exactly `1` (`anvil1` ... `anvil16` ..., one column
+   per release; matched ignoring case). Per the sheet's conventions, `0` means requested but removed and
+   blank means not requested, so neither is loaded.
 3. Upserts those rows into table **`anvil<N>_qc`** of the workspace (default
    **`anvil-developer-work/anvil_release_qc`**) with pyops
    `TerraWorkspace.upload_metadata_with_batch_upsert`:
@@ -37,34 +39,40 @@ It **fails without uploading anything** (exit 1) when:
 - no row has `Anvil<N>` = 1;
 - a selected row has no `Snapshot UUID`, or two selected rows share one.
 
+## Access
+
+The sheet is read as **`google-sheets-sa@ops-team-metrics.iam.gserviceaccount.com`**, whose key is in
+the Secret Manager secret `projects/ops-team-metrics/secrets/sheets_sa` (`--sheets-sa-secret` /
+`sheets_sa_secret`). A personal sign-in can't be used: Google blocks gcloud's sign-in from asking for
+the Sheets scope ("This app is blocked"). So:
+
+- the **sheet must be shared** with that service account (Viewer is enough);
+- whoever runs the command (you locally, or your pet service account in Terra) must be able to **access
+  the secret** (`roles/secretmanager.secretAccessor` on it, or on `ops-team-metrics`) and **write the
+  target workspace's data tables**.
+
+The key is read at run time and never logged; the log names only the service account. To read the
+sheet as your own ADC instead (it then needs the Sheets scope), pass `--sheets-sa-secret ''`.
+
 ## Running it locally
 
-Reading the sheet needs Google credentials with the **Sheets scope**, which a plain
-`gcloud auth application-default login` does not grant. Sign in once with the scope added:
-
-```bash
-gcloud auth application-default login --scopes=openid,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/spreadsheets
-```
-
-(The extra scope doesn't affect the other commands.) Then:
+Your normal `gcloud auth application-default login` is enough (it covers the secret and Terra):
 
 ```bash
 anvil-release-qc load-release-table --release 16 --dry-run   # read the sheet and log the rows only
 anvil-release-qc load-release-table --release 16             # upload table anvil16_qc
 ```
 
-Options: `--sheet <id or URL>`, `--worksheet <tab>`, `--billing-project <namespace>`,
-`--workspace-name <name>`, `--tier` (default prod). The sheet is read with the ambient Google ADC (not
-a per-tier `adc_credentials_file` from the local config); the Terra upload uses the tier's credentials,
-like the other commands.
+Options: `--sheet <id or URL>`, `--worksheet <tab>`, `--sheets-sa-secret <secret version>`,
+`--billing-project <namespace>`, `--workspace-name <name>`, `--tier` (default prod).
 
 ## Running it in Terra (`load_release_table.wdl`)
 
 The `LoadReleaseTable` workflow (Dockstore entry `LoadReleaseTable`) runs the same command. Inputs:
-`release` (required), and the optional `sheet`, `worksheet`, `billing_project`, `workspace_name`,
-`dry_run` with the defaults above. Run it **without** a data table (it isn't per-row). The task fails if
+`release` (required), and the optional `sheet`, `worksheet`, `sheets_sa_secret`, `billing_project`,
+`workspace_name`, `dry_run` with the defaults above. Run it **without** a data table (it isn't per-row). The task fails if
 the load fails; the full log is on the task's stderr and, on success, in the `release_table_log` output.
 
-The workflow runs as the submitter's **pet service account**, which must be able to **read the sheet**
-(share the sheet with the pet service account, or with the submitter's Terra proxy group) and **write the
-workspace's data tables** (writer on the target workspace).
+The workflow runs as the submitter's **pet service account**, which must be able to **access the
+secret** (grant it to the submitter's Terra proxy group, which contains their pet service accounts) and
+**write the workspace's data tables** (writer on the target workspace). See [Access](#access).

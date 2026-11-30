@@ -137,8 +137,9 @@ workflows.
 ### Loading a release's data table
 
 `load-release-table` reads the release-tracking Google Sheet and upserts every snapshot marked `1` in
-`Anvil<N>` into table `anvil<N>_qc` (default workspace `anvil-developer-work/anvil_release_qc`). It needs
-Google credentials with the Sheets scope; see **[`docs/release_table.md`](docs/release_table.md)**.
+`anvil<N>` into table `anvil<N>_qc` (default workspace `anvil-developer-work/anvil_release_qc`). It reads
+the sheet as the ops Sheets service account (key from Secret Manager); see
+**[`docs/release_table.md`](docs/release_table.md)**.
 
 ```bash
 anvil-release-qc load-release-table --release 16 --dry-run   # log the rows only

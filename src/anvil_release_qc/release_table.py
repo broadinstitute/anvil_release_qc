@@ -1,18 +1,20 @@
 """Load one AnVIL release's snapshots from the release-tracking Google Sheet into a Terra data table.
 
 The sheet (default: ``DEFAULT_SPREADSHEET_ID``, tab ``AnVIL Prod``) has one row per TDR snapshot, with its
-headers in row 2 and one ``Anvil<N>`` column per release (``Anvil1`` ... ``Anvil16`` ..., a new one per
-release). A ``1`` in ``Anvil<N>`` means the snapshot is in release N.
+headers in row 2 and one ``anvil<N>`` column per release (``anvil1`` ... ``anvil16`` ..., a new one per
+release). A ``1`` in ``anvil<N>`` (matched ignoring case) means the snapshot is in release N.
 
-For release N this reads every row marked ``1`` in ``Anvil<N>`` and upserts it into the table
+For release N this reads every row marked ``1`` in ``anvil<N>`` and upserts it into the table
 ``anvil<N>_qc`` of the given workspace (default ``anvil-developer-work/anvil_release_qc``), keyed by
 ``anvil<N>_qc_id`` = the snapshot id -- the table the QC workflows and ``qc-batch-runner`` run against.
-Reading the sheet uses pyops ``GoogleSheets``; the upload uses pyops
+Reading the sheet uses pyops ``GoogleSheets`` as the ops team's Sheets service account (key read from
+Secret Manager, ``DEFAULT_SHEETS_SA_SECRET``), or as the ambient ADC; the upload uses pyops
 ``TerraWorkspace.upload_metadata_with_batch_upsert`` (an upsert: existing rows are updated, never deleted).
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from dataclasses import dataclass
@@ -24,6 +26,10 @@ DEFAULT_SPREADSHEET_ID = "1yYiB3TrX0wvLCHvtWY1GTZZcAf5MmMREgn52OKCHsqs"
 DEFAULT_WORKSHEET = "AnVIL Prod"
 DEFAULT_WORKSPACE_NAMESPACE = "anvil-developer-work"
 DEFAULT_WORKSPACE_NAME = "anvil_release_qc"
+# Secret Manager secret holding the key of the ops team's Sheets service account,
+# google-sheets-sa@ops-team-metrics.iam.gserviceaccount.com (the sheet must be shared with it). Personal
+# ADC can't be used for Sheets: Google blocks gcloud's sign-in from asking for the Sheets scope.
+DEFAULT_SHEETS_SA_SECRET = "projects/ops-team-metrics/secrets/sheets_sa/versions/latest"
 # The sheet's header row (1-based); row 1 above it is a title/grouping row.
 HEADER_ROW = 2
 
@@ -140,14 +146,26 @@ def build_release_table(values: list[list[str]], release: int) -> ReleaseTable:
     return table
 
 
-def read_worksheet_values(sheet: str, worksheet: str) -> list[list[str]]:
-    """Read every cell of the worksheet as text, via pyops ``GoogleSheets`` (Google ADC; needs the
-    Sheets scope -- see docs/release_table.md)."""
-    from ops_utils.google_sheets_util import (
-        GoogleSheets,
-    )  # imported here: only this command needs gspread
+def read_sheets_service_account(secret: str, credentials=None) -> dict:
+    """Read a service account key (JSON) from Secret Manager. ``credentials`` (default: ADC) must be
+    allowed to access the secret. The key itself is never logged."""
+    from google.cloud import secretmanager
 
-    sheets = GoogleSheets()
+    client = secretmanager.SecretManagerServiceClient(credentials=credentials)
+    payload = client.access_secret_version(name=secret).payload.data.decode("utf-8")
+    info = json.loads(payload)
+    logger.info("Reading the sheet as %s (key from %s)", info.get("client_email"), secret)
+    return info
+
+
+def read_worksheet_values(
+    sheet: str, worksheet: str, service_account_info: Optional[dict] = None
+) -> list[list[str]]:
+    """Read every cell of the worksheet as text, via pyops ``GoogleSheets``: as the given service
+    account, else as the ambient ADC (which needs the Sheets scope)."""
+    from ops_utils.google_sheets_util import GoogleSheets  # only this command needs gspread
+
+    sheets = GoogleSheets(service_account_info=service_account_info)
     ws = sheets.gc.open_by_key(spreadsheet_id(sheet)).worksheet(worksheet)
     # get_all_values, not GoogleSheets.get_worksheet_as_dict: the headers are in row 2, not row 1, and
     # get_all_records rejects the sheet's blank/duplicate header cells.
@@ -161,13 +179,22 @@ def load_release_table(
     worksheet: str = DEFAULT_WORKSHEET,
     workspace=None,
     dry_run: bool = False,
+    sheets_sa_secret: Optional[str] = DEFAULT_SHEETS_SA_SECRET,
+    secret_credentials=None,
     values: Optional[list[list[str]]] = None,
 ) -> ReleaseTable:
     """Read release ``release`` from the sheet and (unless ``dry_run``) upsert it into ``workspace``
-    (a pyops ``TerraWorkspace``). ``values`` skips the sheet read (tests)."""
+    (a pyops ``TerraWorkspace``). The sheet is read as the service account whose key is in
+    ``sheets_sa_secret`` (accessed with ``secret_credentials``), or as the ambient ADC when it is empty.
+    ``values`` skips the sheet read (tests)."""
     if values is None:
+        sa_info = (
+            read_sheets_service_account(sheets_sa_secret, secret_credentials)
+            if sheets_sa_secret
+            else None
+        )
         logger.info("Reading worksheet %r of spreadsheet %s", worksheet, spreadsheet_id(sheet))
-        values = read_worksheet_values(sheet, worksheet)
+        values = read_worksheet_values(sheet, worksheet, sa_info)
     table = build_release_table(values, release)
     logger.info("Release %d: %d snapshot(s) marked in Anvil%d.", release, len(table.rows), release)
     for row in table.rows:

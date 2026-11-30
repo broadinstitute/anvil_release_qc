@@ -170,6 +170,8 @@ def no_log_setup(monkeypatch, tmp_path):
         cli, "setup_logging", lambda *a, **k: (logging.getLogger("test"), tmp_path / "x.log")
     )
     monkeypatch.setattr(cli, "log_run_start", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "credentials_for_tier", lambda tier: "CREDS")
+    monkeypatch.setattr(cli, "resolve_tier_identity", lambda creds, tier: "me@example.org")
 
 
 def test_cli_dry_run_defaults(monkeypatch, no_log_setup):
@@ -187,6 +189,8 @@ def test_cli_dry_run_defaults(monkeypatch, no_log_setup):
         "worksheet": "AnVIL Prod",
         "workspace": None,
         "dry_run": True,
+        "sheets_sa_secret": "projects/ops-team-metrics/secrets/sheets_sa/versions/latest",
+        "secret_credentials": "CREDS",
     }
 
 
@@ -199,3 +203,54 @@ def test_cli_sheet_error_exits_1(monkeypatch, no_log_setup):
     result = CliRunner().invoke(cli.app, ["load-release-table", "-r", "99", "--dry-run"])
     assert result.exit_code == 1
     assert "Anvil99" in result.output
+
+
+def test_sheet_read_uses_service_account_from_secret(monkeypatch):
+    import sys
+    import types
+
+    from anvil_release_qc import release_table
+
+    calls = {}
+
+    class FakeSecretClient:
+        def __init__(self, credentials=None):
+            calls["secret_credentials"] = credentials
+
+        def access_secret_version(self, name):
+            calls["secret"] = name
+            data = (
+                b'{"type": "service_account", "client_email": "sa@example.iam.gserviceaccount.com"}'
+            )
+            return types.SimpleNamespace(payload=types.SimpleNamespace(data=data))
+
+    secretmanager = types.SimpleNamespace(SecretManagerServiceClient=FakeSecretClient)
+    monkeypatch.setitem(sys.modules, "google.cloud.secretmanager", secretmanager)
+    monkeypatch.setattr("google.cloud.secretmanager", secretmanager, raising=False)
+
+    def fake_read(sheet, worksheet, service_account_info=None):
+        calls["sa_info"] = service_account_info
+        return SHEET
+
+    monkeypatch.setattr(release_table, "read_worksheet_values", fake_read)
+    table = load_release_table(
+        16, dry_run=True, sheets_sa_secret="projects/p/secrets/s/versions/1", secret_credentials="C"
+    )
+    assert len(table.rows) == 2
+    assert calls["secret"] == "projects/p/secrets/s/versions/1"
+    assert calls["secret_credentials"] == "C"
+    assert calls["sa_info"]["client_email"] == "sa@example.iam.gserviceaccount.com"
+
+
+def test_empty_secret_reads_with_adc(monkeypatch):
+    from anvil_release_qc import release_table
+
+    seen = {}
+
+    def fake_read(sheet, worksheet, service_account_info=None):
+        seen["sa_info"] = service_account_info
+        return SHEET
+
+    monkeypatch.setattr(release_table, "read_worksheet_values", fake_read)
+    load_release_table(16, dry_run=True, sheets_sa_secret="")
+    assert seen["sa_info"] is None
