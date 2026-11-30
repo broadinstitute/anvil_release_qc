@@ -25,7 +25,7 @@ workflow TdrQc {
         Boolean dry_run = false
         Boolean allow_controlled_access = false
         Boolean keep_workspace = false
-        String docker = "us-central1-docker.pkg.dev/operations-portal-427515/anvil-qc/anvil-release-qc:0.3.8"
+        String docker = "us-central1-docker.pkg.dev/operations-portal-427515/anvil-qc/anvil-release-qc:0.3.9"
     }
 
     call tdr_qc {
@@ -117,7 +117,9 @@ task tdr_qc {
         printf '%s' "${WS%%/*}" > workspace_namespace.txt
         printf '%s' "${WS#*/}"  > workspace_name.txt
 
-        cat detailed_log.txt  # surface the full log in the Cromwell task stdout
+        # Surface the full log in the Cromwell task stderr (where pyops-based workflows log too), so
+        # operators check one place. The detailed_log.txt output file is unchanged.
+        cat detailed_log.txt >&2
     >>>
 
     runtime {
