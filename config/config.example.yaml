@@ -33,7 +33,7 @@ tiers:
     # Project ID, e.g. terra-xxxxxxxx), NOT the Terra billing project above.
     billing_google_project_id: terra-xxxxxxxx
     # The shared QC workspace that `qc-batch-runner` submits into (else pass --qc-workspace-name).
-    # qc_workspace_name: anvil-data-qc-shared
+    # qc_workspace_name: anvil_release_qc
     # Optional: the Azul OAuth client id a token must carry (azp). Auto-discovered from Azul if unset.
     # azul_oauth2_client_id: "<client-id>.apps.googleusercontent.com"
 
@@ -42,4 +42,4 @@ tiers:
     # Billing defaults to anvil-developer-work / terra-ec38e08d; uncomment only to override.
     # terra_billing_project: anvil-developer-work
     # billing_google_project_id: terra-ec38e08d
-    qc_workspace_name: anvil-data-qc-shared   # for qc-batch-runner
+    qc_workspace_name: anvil_release_qc   # for qc-batch-runner

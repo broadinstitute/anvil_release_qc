@@ -45,7 +45,7 @@ these (e.g. `qc_workspace_name`, a per-tier `adc_credentials_file`) so you don't
 | `--table` | Root entity type = the data-table name the method config is bound to (e.g. `anvil15_qc`). |
 | `-s, --snapshots` | A **TSV with a `snapshot_id` column** — the rows to process (order-preserving, de-duplicated). Other columns are ignored, so you can export a data-table selection directly. **Required unless `--verify-auth`.** |
 | `-t, --tier` | `dev` \| `prod` (defaults to the local config's `default_tier`, else `prod`). |
-| `--qc-workspace-name` | The shared QC workspace to submit into (e.g. `anvil-data-qc-shared`); overrides the local config's `qc_workspace_name`. |
+| `--qc-workspace-name` | The shared QC workspace to submit into (e.g. `anvil_release_qc`); overrides the local config's `qc_workspace_name`. |
 | `--billing-project` | Namespace of the shared QC workspace (default `anvil-developer-work` in prod). |
 | `--max-concurrent` | Max workflows in flight (default **5**, hard ceiling **10**). |
 | `--dry-run` | Validate + print the effective plan; create **no** submissions. |
@@ -213,7 +213,7 @@ qc-batch-runner -p tdr_qc --table anvil15_qc -s too_large.tsv --tier prod
 ```
 
 `qc_workspace_name` must be set in the tier config (or passed with `--qc-workspace-name`), e.g.
-`anvil-data-qc-shared`.
+`anvil_release_qc`.
 
 ## Running under Terra load
 

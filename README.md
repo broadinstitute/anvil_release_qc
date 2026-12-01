@@ -1,337 +1,157 @@
 # anvil-release-qc
 
-**Automated quality control for AnVIL data releases.**
+Automated quality control for AnVIL data releases. For each TDR snapshot in a release, it exports the
+snapshot into a new Terra workspace and checks that workspace against the snapshot: the same tables,
+row counts and columns, and the same authorization domain.
 
-> **Status:** validated end-to-end against **production** for **open-access and controlled-access**
-> datasets. Controlled-access is **security-team approved** (all AnVIL data) and enabled by an explicit,
-> default-off opt-in — see [Security model](#security-model).
+This page covers only how to run a release's QC. Background, what is checked, and the security model
+are in [docs/overview.md](docs/overview.md); all other docs are listed [at the end](#more-documentation).
 
-## Table of contents
+A release's QC takes three steps, all against the Terra workspace
+**`anvil-developer-work/anvil_release_qc`**:
 
-- [Overview](#overview)
-- [Purpose](#purpose)
-- [What it does](#what-it-does)
-- [Who this is for — start here](#who-this-is-for--start-here)
-- [Using it (quickstart)](#using-it-quickstart)
-- [What it checks — and what it doesn't](#what-it-checks--and-what-it-doesnt)
-- [Security model](#security-model)
-- [Running in Terra (Docker + WDL)](#running-in-terra-docker--wdl)
-- [Repository structure](#repository-structure)
-- [For maintainers / development](#for-maintainers--development)
-- [Documentation](#documentation)
-- [Status & license](#status--license)
+1. [Load the release's data table](#1-load-the-releases-data-table) from the release-tracking sheet (local).
+2. [Upload your Azul token](#2-upload-your-azul-token) (local).
+3. [Run the QC workflows in Terra](#3-run-the-qc-workflows-in-terra) on that table.
 
-## Overview
+## Before you start: access
 
-AnVIL hosts hundreds of biomedical datasets, each combining relational tabular data with cloud file
-blobs. Every dataset is released to researchers through a four-system pipeline:
+You need, on your Broad account:
 
-```
-ADSW  ──ingestion──▶  TDR  ──indexing──▶  ADE  ──PFB export──▶  AW
-```
+- **Writer** (or Owner) on the Terra workspace `anvil-developer-work/anvil_release_qc`, with permission to
+  run workflows. Each QC run creates its own workspace under the **`anvil-developer-work`** billing
+  project, so you need to be a user of that billing project too, and the runs' BigQuery jobs are
+  billed to Google project `terra-ec38e08d`, so you need BigQuery job access there.
+- **Secret Manager Secret Accessor** on the secret `sheets_sa` in Google project `ops-team-metrics`. The
+  release sheet is read as the ops Sheets service account, whose key is in that secret. Basic
+  Viewer/Editor/Owner roles are not enough: they can't read a secret's value. An `ops-team-metrics` admin
+  grants it:
+  ```bash
+  gcloud secrets add-iam-policy-binding sheets_sa --project ops-team-metrics --member="user:<their-email>@broadinstitute.org" --role="roles/secretmanager.secretAccessor"
+  ```
+  (or in the Cloud Console: Security → Secret Manager → `sheets_sa` → Permissions → Grant access).
+- **Write access** to the Azul token bucket `gs://fc-secure-886bea29-8c4e-4568-920a-a8cfee18e659`.
+- For **controlled-access** datasets, the NIH/dbGaP access to that data. The tool keeps no list of
+  allowed users: what you can read is decided by your own Terra, TDR and Azul permissions.
 
-- **ADSW** — AnVIL Data Submittal Workspace: the Terra workspace where a submitter's tabular + file data lands.
-- **TDR** — Terra Data Repository: the dataset is ingested here and exposed as a **snapshot** — the **source of truth** for QC.
-- **ADE** — AnVIL Data Explorer: indexes the dataset and exports it as **PFB**.
-- **AW** — Analysis Workspace: a researcher's Terra workspace that receives the export.
+More on credentials and access: [docs/operator_onboarding.md](docs/operator_onboarding.md).
 
-`anvil-release-qc` verifies each hop of this pipeline automatically, so a release can be trusted
-end-to-end.
+## Local setup
 
-## Purpose
-
-With hundreds of datasets, release verification done by hand doesn't scale — and the stakes are high:
-data can be **silently lost** between systems, and **controlled-access metadata must stay protected**.
-This tool replaces the manual checks with **thorough, API-driven automation** that:
-
-- treats the **TDR snapshot as the source of truth** and compares each downstream copy against it,
-- runs **fail-closed** — proceeding only when it can prove a dataset is open-access (see [Security model](#security-model)),
-- produces a clear PASS/FAIL report on every run, suitable for batch use across many datasets.
-
-## What it does
-
-The operations, one per concern (two routes for the release export):
-
-| Command | Verifies | Pipeline hop | Typically run by |
-|---|---|---|---|
-| **`ade-qc`** | a snapshot exports/imports into a new Analysis Workspace via the **ADE/Azul** export, then that workspace matches the snapshot (tables, rows, columns, auth domain) | TDR → ADE → AW | Operations / data QA |
-| **`tdr-qc`** | the same end result via a **direct TDR export** (no ADE/Azul) — for very large datasets that fail ADE export | TDR → AW | Operations / data QA |
-
-All runs are **open-access only** by default — a fail-closed safety gate blocks anything else (see
-[Security model](#security-model)).
-
-## Who this is for — start here
-
-| If you are… | Start with |
-|---|---|
-| **Operations** (running ingestion / releases) | [Using it](#using-it-quickstart) · [Running in Terra](#running-in-terra-docker--wdl) |
-| **Data curation / QA** | [What it checks — and what it doesn't](#what-it-checks--and-what-it-doesnt) |
-| **Security** | [Security model](#security-model) |
-| **Just want to try it** | [Using it (quickstart)](#using-it-quickstart) |
-
-## Using it (quickstart)
-
-### Prerequisites
-
-- **Python 3.13** (the repo pins 3.13.x via `.python-version`).
-- The **`gcloud` CLI** for credentials.
-- Access to the AnVIL/Terra **tier** you'll run against (dev or prod), with a Google account authorized
-  for TDR, BigQuery, and Terra.
-
-### Setup
+Python 3.13 via pyenv + pyenv-virtualenv (`brew upgrade pyenv` if `pyenv install` doesn't know 3.13.14):
 
 ```bash
-# 1. Clone, create a virtualenv, install
 git clone https://github.com/broadinstitute/anvil_release_qc.git
 cd anvil_release_qc
-python -m venv .venv && source .venv/bin/activate
-pip install -e .
-
-# 2. Sign in to Google (serves TDR, BigQuery, Terra) with your Terra account.
-gcloud auth application-default login
-```
-
-That is enough for **prod**: billing defaults to `--billing-project anvil-developer-work` and
-`--billing-google-project-id terra-ec38e08d` (override either with the flag). For **dev**, pass both flags
-(there are no dev defaults). An **optional** gitignored `config/config.yaml` (copy
-`config/config.example.yaml`) saves per-tier local settings — a saved ADC file per tier, your Azul token
-file, the batch runner's `qc_workspace_name`, or billing overrides — and is loaded automatically when
-present (or via `--config <path>`). The WDLs never use it.
-
-Open-access datasets need nothing more. Controlled-access is enabled with the default-off
-`--allow-controlled-access` opt-in (security-team approved): `ade-qc` additionally needs an Azul token
-(`anvil-release-qc azul-login --tier <tier>`), while `tdr-qc` needs none — your own Terra account must
-already grant access to the controlled data.
-
-> **New operator?** See [`docs/operator_onboarding.md`](docs/operator_onboarding.md) for the full
-> credentials + access setup (and `--verify-auth` to confirm it before your first run).
-
-### The common commands
-
-**Full release QC (ADE/Azul export) — export a snapshot to a new workspace and verify it:**
-
-```bash
-anvil-release-qc ade-qc --snapshot-id <tdr-snapshot-id> --tier prod --catalog anvil15
-#   add --dry-run to validate the export side only (no workspace created, no import run)
-```
-
-**Same QC via a direct TDR export** (no ADE/Azul; for very large datasets that fail ADE export):
-
-```bash
-anvil-release-qc tdr-qc --snapshot-id <tdr-snapshot-id> --tier prod
-#   uses Terra credentials throughout — no Azul token; add --dry-run for the export side only
-#   controlled-access: add --allow-controlled-access (no token; your Terra account must have access)
-```
-
-**Verify your auth first** — a fast, side-effect-free preflight (identity + snapshot access + consent;
-no export, no signed URL). Handy when switching between accounts/tiers/data programs:
-
-```bash
-anvil-release-qc tdr-qc --snapshot-id <tdr-snapshot-id> --tier prod --verify-auth   # also on ade-qc
-#   prints "✓ AUTH VERIFIED — … operating as <you>; snapshot <name> readable and <open|controlled> …"
-```
-
-Every command exits **`0` on PASS** and **non-zero on failure**, so it gates cleanly in scripts and
-workflows.
-
-### Loading a release's data table
-
-`load-release-table` reads the release-tracking Google Sheet (tab `AnVIL Prod`) and upserts every
-snapshot marked `1` in `anvil<N>` into table `anvil<N>_qc` (default workspace
-`anvil-developer-work/anvil_release_qc`). It runs **locally only**: there is no WDL, because the Terra
-workspace's VPC Service Controls perimeter blocks the Google Sheets API from workflow VMs.
-
-**One-time access setup.** The sheet is read as the ops Sheets service account
-`google-sheets-sa@ops-team-metrics.iam.gserviceaccount.com`, whose key is in the Secret Manager secret
-**`sheets_sa`** in the Google project **`ops-team-metrics`**. Each person who runs the command needs:
-
-1. **Secret Manager Secret Accessor** on that secret for their own **Broad account** (a local run uses
-   your regular account, not a Terra proxy group). Basic Viewer/Editor/Owner roles are **not** enough:
-   they can't read a secret's value. An `ops-team-metrics` admin grants it:
-   ```bash
-   gcloud secrets add-iam-policy-binding sheets_sa --project ops-team-metrics --member="user:<their-email>@broadinstitute.org" --role="roles/secretmanager.secretAccessor"
-   ```
-   (or in the Cloud Console: Security → Secret Manager → `sheets_sa` → Permissions → Grant access).
-2. **Writer** (or owner) access to the target Terra workspace, to write its data tables.
-
-The sheet itself is already shared with the service account.
-
-**Set up and run** (Python 3.13 via pyenv + pyenv-virtualenv; `brew upgrade pyenv` if
-`pyenv install` doesn't know 3.13.14):
-
-```bash
 pyenv install 3.13.14
 pyenv virtualenv 3.13.14 validate-anvil-release
-cd anvil_release_qc && pyenv activate validate-anvil-release
+pyenv activate validate-anvil-release
 pip install -r requirements.txt && pip install --no-deps -e .
 gcloud auth application-default login            # your Broad account; no extra scopes needed
-
-anvil-release-qc load-release-table --release 16 --dry-run   # read the sheet, log the row count only
-anvil-release-qc load-release-table --release 16             # upload anvil16_qc
 ```
 
-Use `pyenv activate`, not `pyenv local` (which would rewrite the committed `.python-version`). Logs go to
-the console at INFO (`INFO: <time> : <message>`), with the number of snapshots found and the upload
-result. Options, what it loads, and when it fails: **[`docs/release_table.md`](docs/release_table.md)**.
+Use `pyenv activate`, not `pyenv local` (which would rewrite the committed `.python-version`). After a
+`git pull`, rerun the two `pip install` commands.
 
-### Batch execution across many datasets
+## 1. Load the release's data table
 
-A release can carry **hundreds** of datasets. The separate **`qc-batch-runner`** CLI (a "meta-pipeline")
-runs one QC pipeline over a list of snapshots, holding only a few workflows in flight at once — so the
-shared workspace stays responsive — and records each verdict in the data table as usual:
+`load-release-table` reads the release-tracking Google Sheet (tab `AnVIL Prod`) and writes every snapshot
+marked `1` in the release's `anvil<N>` column into table **`anvil<N>_qc`** of
+`anvil-developer-work/anvil_release_qc`. It also writes table **`anvil<N>_qc_set`**, which groups those
+snapshots into sets of at most 150 (`--set-batch-size <n>` to change), so you can launch the QC one set
+at a time.
 
 ```bash
-qc-batch-runner -p ade_qc --table anvil15_qc -s snapshots.tsv --tier prod --dry-run    # plan only
-qc-batch-runner -p ade_qc --table anvil15_qc -s snapshots.tsv --tier prod              # run (cap 5)
-#   -s: a TSV with a 'snapshot_id' column (e.g. exported from the shared QC workspace's data table)
+anvil-release-qc load-release-table --release 16 --dry-run   # read the sheet and log the counts; upload nothing
+anvil-release-qc load-release-table --release 16             # write anvil16_qc and anvil16_qc_set
 ```
 
-→ Full detail — inputs, the concurrency + Azul-token pacing, outcome classification, and limitations:
-**[`docs/qc_batch_runner.md`](docs/qc_batch_runner.md)**.
+It only adds and updates rows, never deletes them, and fails without uploading anything if the sheet has
+a problem (no `anvil<N>` column, a selected row without a Snapshot UUID, a duplicate UUID). It runs only
+locally: Terra's network perimeter blocks the Sheets API from workflow VMs. Details:
+[docs/release_table.md](docs/release_table.md).
 
-### Reading the report
+## 2. Upload your Azul token
 
-```
-Table comparison — PASS (13 tables compared, 0 failing)
-  reference (TDR): TDR snapshot BigQuery datarepo-xxxxxxxx.ANVIL_<dataset>_<snapshot>
-  candidate (AW):  AW anvil-developer-work/ops-validation-qc_anvil_ade_<snapshot>_<YYYYMMDDHHMM>
-    OK  anvil_activity             rows     1417 -> 1417     cols(ne)    6 -> 8     OK
-    OK  anvil_biosample            rows      589 -> 589      cols(ne)    9 -> 11    OK
-    ...
-  excluded — empty TDR tables (expected drop): ['anvil_alignmentactivity', ...]
-  excluded — TDR system tables (TDR-only internals): ['datarepo_row_ids']
-
-Auth-domain check — PASS
-  snapshot (expected): ['AUTH_<...>']
-  workspace (actual):  ['AUTH_<...>']
-
-Overall QC — PASS
-```
-
-- the first line is the headline **PASS / FAIL**; each table is marked **`OK`** or **`XX`**,
-- **`rows A -> B`** compares the reference (TDR, left) to the candidate (AW, right); **`cols(ne)`** compares
-  TDR's non-empty column count to the AW's (Terra may add columns, never drop them),
-- **"excluded" / "SKIPPED"** lines list tables intentionally not compared, with the
-  reason — `SKIPPED` covers `file_inventory` (never imported) and any table over **350,000 rows** (too
-  large for Terra to import); skipped tables never fail the QC. See
-  [What it checks](#what-it-checks--and-what-it-doesnt).
-
-## What it checks — and what it doesn't
-
-The comparison is organized into **four tiers of increasing depth**:
-
-- **T1 — Table parity** *(now)* — every expected table is present (1:1).
-- **T2 — Row & column counts** *(now)* — row counts match per table, and no column is dropped.
-- **T3 — Row identity** *(deferred)* — the *same* rows are present (id-set parity).
-- **T4 — Cell values** *(deferred)* — cell-by-cell value comparison.
-
-The release flow additionally verifies the **authorization domain**. Expected differences are
-normalized away so they don't cause false failures: empty source tables/columns Terra drops on import,
-TDR system tables (`datarepo_row_ids`), and import-added tables (the DUOS registration record). Tables
-the import does not carry are **skipped** and noted in the report rather than failed: `file_inventory`,
-and any table with more than **350,000 rows**.
-
-Because today's checks are **count-level (T1–T2)**, equal counts do not prove the *same* rows or values
-are present — so for high-stakes datasets, **human review still matters**.
-
-→ Full detail, the normalizations, and the **"Limitations & where human review matters most"** list:
-**[`docs/comparison.md`](docs/comparison.md)**.
-
-## Security model
-
-A controlled-access PFB **signed URL** grants direct access to an NIH study's controlled data;
-mishandling one is a Federal Data Management Incident (DMI). The tool is built **fail-closed** around
-that risk:
-
-1. **Consent gate** — by default the pipeline proceeds only when the snapshot's `consentCode` is exactly
-   **`NRES`** (open-access); anything else, including empty or unknown, is blocked **before any signed URL
-   is generated**. Controlled-access requires the explicit opt-in below.
-2. **Signed-URL containment** — the PFB signed URL is a guarded value with a single reveal point (the
-   import hand-off); it cannot be logged or printed.
-3. **Same-tier hand-off verification** — the signed URL is only ever delivered to the expected,
-   same-tier import service and storage bucket.
-4. **Bearer-token host-pinning** — each service token is only ever sent to its own HTTPS host.
-
-**Controlled-access** was reviewed and **approved by the Broad security team** (no restrictions — all
-AnVIL data). It's enabled by an **explicit, default-off opt-in** — `--allow-controlled-access` (CLI) /
-`allow_controlled_access` (`anvil_data_explorer_qc.wdl`) — so the default stays fail-closed (open-access only) and every
-controlled-access run is a deliberate, audit-logged choice; layers 2–4 apply regardless. Controlled
-runs also need an Azul token, uploaded by `anvil-release-qc azul-login` to
-`gs://<azul_token_bucket>/azul_token/<username>.txt` and read from there by each run — see
-[`wdl/README.md`](wdl/README.md).
-
-→ See [`src/anvil_release_qc/safety.py`](src/anvil_release_qc/safety.py) and risk **R8** in
-[`docs/risk_register.md`](docs/risk_register.md).
-
-## Running in Terra (Docker + WDL)
-
-The same code runs non-interactively in Terra as a **code-only Docker image** driven by two **WDL**
-workflows (`ade-qc`, `tdr-qc`). Credentials come from the workspace's runtime service
-account (no config file; billing values are optional inputs with prod defaults); each run emits an
-**`ade_qc_passed`** / **`tdr_qc_passed`** output you can sort/filter to triage failures across many
-datasets at once. Per-stage **durations** and snapshot **data-volume counts** (tables / rows / values)
-are in each run's report, even on a failed/timed-out run, to help characterize Terra Data Table capacity.
-
-→ Build → push → run, and the full runtime model: **[`wdl/README.md`](wdl/README.md)**.
-
-## Repository structure
-
-```
-anvil_release_qc/
-├── src/anvil_release_qc/        # the importable package (all logic)
-│   ├── cli.py                #   CLI entrypoint: ade-qc, tdr-qc, azul-login
-│   ├── config.py             #   YAML + pydantic config; tier resolution
-│   ├── auth.py, azul_auth.py #   Google ADC + Terra-user resolution (logged); Azul token capture
-│   ├── safety.py             #   the fail-closed safety model (consent gate, signed-URL containment, …)
-│   ├── pipeline.py           #   the wired export/import + QC flow
-│   ├── clients/              #   HTTP clients: azul (+ redacting base); `toolkit.py` runs pyops-service-toolkit's TDR / TerraWorkspace / Terra (Sam) under the same token pinning + redaction; `firecloud.py` (import job), `rawls.py` (auth-domain helper)
-│   └── compare/              #   comparison engine: sources, engine, report, qc, …
-├── wdl/                      # Terra/WDL wrappers + deploy guide (README.md)
-├── docs/                     # architecture, service registry, flows, comparison, risks
-├── scripts/                  # version bump, image publish (manual fallback), git-secrets setup, HAR scrubbing
-├── config/                   # config.example.yaml (optional local settings; copy to gitignored config.yaml)
-├── .github/workflows/        # PR version check; build + push the image on merge to dev
-├── Dockerfile                # code-only image for batch / WDL runs
-└── CLAUDE.md                 # architecture & design context (maintainers)
-```
-
-## For maintainers / development
+The ADE workflow (`ade-qc`) calls Azul, which needs its own token (it rejects your normal Google
+credentials). Do this right before you launch `ade-qc` runs; `tdr-qc` doesn't need it.
 
 ```bash
-pip install -e '.[dev]'                 # dev deps: pytest, ruff, pip-tools
-pytest                                  # unit tests (mocked HTTP, no network)
-ruff check . && ruff format --check .   # lint + format
+anvil-release-qc azul-login --tier prod
 ```
 
-- **Before committing**, install the secret-scanning hooks: `./scripts/setup-git-secrets.sh` (blocks
-  tokens, keys, and signed-URL signatures). Requires [git-secrets](https://github.com/awslabs/git-secrets).
-- **Capturing/refreshing API flows** (when a service API changes): follow
-  [`docs/capturing_http_traffic.md`](docs/capturing_http_traffic.md), and always scrub a capture —
-  `python scripts/scrub_har.py <capture>.har`. Raw captures live under `tmp/` (gitignored), never committed.
-- **Releasing**: if your PR changes shipped code (`src/`, `Dockerfile`, `requirements.txt`,
-  `pyproject.toml`, `wdl/*.wdl`), run `scripts/bump-version.sh patch|minor|major` and commit the result;
-  merging to `dev` builds and pushes the image automatically. See
-  [`wdl/README.md`](wdl/README.md#1-publish-the-image-to-google-artifact-registry-gar).
-- **WDL changes**: validate with womtool (Terra's Cromwell) — see
-  [`wdl/README.md`](wdl/README.md#5-validate-wdl-changes-locally).
-- Architecture, conventions, and design rationale: [`CLAUDE.md`](CLAUDE.md).
+It opens the Azul Swagger UI (<https://service.explore.anvilproject.org/swagger/index.html>) and
+prompts you through it:
 
-## Documentation
+1. Click **Authorize** and sign in with your Broad account.
+2. Expand the first `GET` method, click **Try it out**, then **Execute**.
+3. In the **Curl** box, copy the value after `Authorization: Bearer` (or the whole curl line) and paste
+   it at the prompt.
 
-- [`docs/operator_onboarding.md`](docs/operator_onboarding.md) — **new operator? start here** — credentials, the two kinds of access, and verifying your setup.
-- [`CLAUDE.md`](CLAUDE.md) — architecture, design decisions, conventions.
-- [`docs/services.md`](docs/services.md) — service registry (repos, OpenAPI specs, per-tier URLs).
-- [`docs/export_import_flow.md`](docs/export_import_flow.md) — the resolved ADE→Terra export/import API flow.
-- [`docs/tdr_export_flow.md`](docs/tdr_export_flow.md) — the resolved TDR-direct→Terra export/import API flow (`tdr-qc`).
-- [`docs/release_table.md`](docs/release_table.md) — `load-release-table`: build a release's `anvil<N>_qc` table from the tracking sheet.
-- [`docs/qc_batch_runner.md`](docs/qc_batch_runner.md) — `qc-batch-runner`: batch execution of a QC pipeline over many snapshots.
-- [`docs/comparison.md`](docs/comparison.md) — what the comparisons check, and their limits.
-- [`docs/risk_register.md`](docs/risk_register.md) — tracked project risks (incl. R8, the DMI risk).
-- [`docs/capturing_http_traffic.md`](docs/capturing_http_traffic.md) — capturing & scrubbing HAR flows.
-- [`wdl/README.md`](wdl/README.md) — Docker + WDL deployment.
+The command then checks the token with Google (it must be issued to Azul's sign-in client and not be
+expired), warns if it belongs to a different account from your Terra user, and uploads it to
+`gs://fc-secure-886bea29-8c4e-4568-920a-a8cfee18e659/azul_token/<username>.txt`, where `<username>` is
+your Terra email before the `@`. Every `ade-qc` workflow you submit reads your token from there; you
+never paste it into Terra.
 
-## Status & license
+The token lasts about **1 hour**. Each run uses it only in its first few minutes and refuses to start
+with less than 10 minutes left, so launch your `ade-qc` runs soon after uploading it. Without a token,
+`ade-qc` runs only on open-access datasets; with an expired one it stops with exit code 2. Rerun
+`azul-login` to refresh it.
 
-Validated end-to-end against **production** for **open-access and controlled-access** datasets — the
-`TDR → ADE → AW` release export (and the direct `TDR → AW` export) is under automated QC. Controlled-access is security-team approved and
-enabled by a default-off opt-in (see [Security model](#security-model)). Licensed under [`LICENSE`](LICENSE).
+## 3. Run the QC workflows in Terra
+
+In the Terra workspace **`anvil-developer-work/anvil_release_qc`**, on the **Workflows** tab:
+
+| Workflow | Use it for |
+|---|---|
+| **`AnVILDataExplorerQC`** (`ade-qc`) | every snapshot: exports through the AnVIL Data Explorer, the route researchers use |
+| **`TdrQC`** (`tdr-qc`) | datasets too large for the ADE export to succeed: exports straight from TDR; no Azul token |
+
+To launch one:
+
+1. Open the workflow and choose **Run workflow(s) with inputs defined by data table**, root entity type
+   **`anvil<N>_qc`**.
+2. Click **Select Data** and pick the snapshot rows to run, or one of the **`anvil<N>_qc_set`** sets to
+   run all of its snapshots.
+3. Check that the inputs and outputs match the production configs in [`wdl/`](wdl/)
+   (`anvil_data_explorer_qc.inputs.json` / `.outputs.json`, `tdr_qc.inputs.json` / `.outputs.json`).
+   They read `snapshot_id` and `catalog` from each row and write the results back to it.
+4. **Launch**. Each snapshot runs as its own workflow.
+
+If a workflow isn't in the workspace yet, import it from Dockstore (`AnVILDataExplorerQC` or `TdrQC`,
+from this repo), then upload the matching `*.inputs.json` and `*.outputs.json` from [`wdl/`](wdl/) in the
+workflow's inputs and outputs tabs.
+
+### Check the results
+
+Each run writes its results to its row in `anvil<N>_qc`, in columns prefixed `ade_` or `tdr_`:
+
+- **`ade_qc_passed`** / **`tdr_qc_passed`**: sort or filter on this to find failures.
+- **`…_qc_exit_code`**: `0` pass, `1` QC failure, `2` stopped before the QC (a controlled snapshot
+  without the opt-in, an Azul reindex in progress, an expired Azul token, or a setup problem; usually
+  fine to rerun once fixed).
+- **`…_qc_report`**: the readable report ([how to read it](docs/overview.md#reading-the-report)).
+- **`…_detailed_log`**: the full request/response log.
+- **`…_workspace_namespace`** / **`…_workspace_name`**: the workspace the run created. It is **deleted
+  when the QC passes** and **kept on a failure** for investigation; delete kept workspaces once you're
+  done (they all start with `ops-validation-`).
+
+The checks are count-level: they don't compare row identities or cell values. What that means for
+review: [docs/comparison.md](docs/comparison.md).
+
+## More documentation
+
+- [docs/overview.md](docs/overview.md): the AnVIL pipeline, what each command checks, reading the report, the security model.
+- [docs/operator_onboarding.md](docs/operator_onboarding.md): credentials, access, and troubleshooting errors.
+- [docs/release_table.md](docs/release_table.md): `load-release-table` in detail.
+- [docs/running_locally.md](docs/running_locally.md): running `ade-qc` / `tdr-qc` from your machine instead of Terra, and `--verify-auth`.
+- [wdl/README.md](wdl/README.md): the WDLs, their inputs and outputs, and publishing the Docker image.
+- [docs/comparison.md](docs/comparison.md): what the comparison checks, and its limits.
+- [docs/development.md](docs/development.md): repo layout, tests, releasing (maintainers).
+- [docs/export_import_flow.md](docs/export_import_flow.md) and [docs/tdr_export_flow.md](docs/tdr_export_flow.md): the two export flows, API call by API call.
+- [docs/services.md](docs/services.md): service registry (repos, OpenAPI specs, per-tier URLs).
+- [docs/risk_register.md](docs/risk_register.md): tracked project risks.
+- [docs/capturing_http_traffic.md](docs/capturing_http_traffic.md): capturing and scrubbing HTTP traffic when an API changes.
+- [docs/qc_batch_runner.md](docs/qc_batch_runner.md): `qc-batch-runner`, a CLI that launches many QC workflows with a concurrency cap (not part of the standard process).
+- [`CLAUDE.md`](CLAUDE.md): architecture, design decisions, conventions.
