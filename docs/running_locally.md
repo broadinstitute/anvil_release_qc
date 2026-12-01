@@ -17,9 +17,8 @@ automatically when present, or with `--config <path>`. The WDLs never use it. Pr
 config > built-in default. Credential details: [operator_onboarding.md](operator_onboarding.md).
 
 Open-access datasets need nothing more. Controlled-access is enabled with the default-off
-`--allow-controlled-access` opt-in: `ade-qc` also needs your Azul token, uploaded to the
-token bucket first ([README step 2](../README.md#2-upload-your-azul-token); local runs read the same
-file as Terra runs), while `tdr-qc` needs none. Either way, your own Terra account must
+`--allow-controlled-access` opt-in: `ade-qc` also needs your Azul token (run `anvil-release-qc
+azul-login --tier <tier>` first), while `tdr-qc` needs none. Either way, your own Terra account must
 already have access to the controlled data.
 
 ## Commands

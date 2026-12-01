@@ -75,15 +75,12 @@ Two **distinct** credentials are needed — a single token does *not* satisfy ev
     **non-refreshable**, but is used only in the **short** Azul phase (minutes); the long import phase
     rides the refreshable gcloud token.
 
-**Token upload + pre-run gate.** The operator signs in on the Azul Swagger UI, copies the bearer token
-from a `GET` method's curl, and uploads it to `gs://<azul_token_bucket>/azul_token/<username>.txt`
-(`<username>` = your Terra email before the `@`) — the documented route, in the
-[README](../README.md#2-upload-your-azul-token). (The `anvil-release-qc azul-login` helper does the same:
-it opens the Swagger UI, takes the pasted token, validates it via Google `tokeninfo` — **the same check
-Azul runs**, `azp`, account email, expiry — and uploads it.) Before each run the pipeline reads the running user's
+**`azul-login` helper + pre-run gate.** `anvil-release-qc azul-login --tier <t>` opens the Azul Swagger
+UI, you sign in and copy the token, and it is validated via Google `tokeninfo` (**the same check Azul
+runs** — `azp`, account email, expiry) and uploaded to `gs://<azul_token_bucket>/azul_token/<username>.txt`
+(`<username>` = your Terra email before the `@`). Before each run the pipeline reads the running user's
 file, re-validates the token, and **fails fast** (exit 2) if it is unreadable, wrong-client, or near
-expiry (the message says to re-run `azul-login`; uploading a fresh token by hand works the same).
-The expected `azp` comes from `azul_oauth2_client_id` or
+expiry (telling you to re-run `azul-login`). The expected `azp` comes from `azul_oauth2_client_id` or
 is auto-discovered from Azul's served `swagger-initializer.js` (so prod's id need not be hardcoded).
 One login (~hourly) covers a large batch, since one token can launch many concurrent pipelines.
 
@@ -174,7 +171,7 @@ apply it. **Do not fetch or set the auth domain ourselves.**
 ## Notes
 
 - **Auth:** see [Authentication](#authentication) — TDR/BigQuery/Terra use the gcloud ADC token; Azul
-  needs its own (open-access = anonymous; controlled-access = an Azul token copied from the Swagger UI and uploaded to the token bucket).
+  needs its own (open-access = anonymous; controlled-access = an interactive Azul token via `azul-login`).
   `Authorization` is always logged redacted. (The interactive UI also sends an `x-app-id` header on Terra
   calls; the automation does not replicate it.)
 - **BigQuery is a core dependency**, needed in §1 (dataset_id resolution) — not only the comparison

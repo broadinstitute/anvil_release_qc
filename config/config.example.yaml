@@ -3,7 +3,7 @@
 # You do NOT need this file to run in prod: billing defaults to anvil-developer-work /
 # terra-ec38e08d, credentials come from your ambient `gcloud auth application-default login`, and every
 # value below can also be passed as a CLI flag. The WDLs never use a config file. (The Azul token is not
-# configured here: you upload it to gs://<bucket>/azul_token/<username>.txt; see the README.)
+# configured here: `azul-login` uploads it to gs://<bucket>/azul_token/<username>.txt.)
 #
 # Use it to save local conveniences. Copy it to config/config.yaml (gitignored), which is then loaded
 # automatically (or pass --config <path>):

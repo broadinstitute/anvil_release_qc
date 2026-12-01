@@ -137,8 +137,7 @@ keys are no longer used and can be deleted.)
 `gs://<azul_token_bucket>/azul_token/<username>.txt`, where `<username>` is that person's Terra email
 before the `@` (resolved via Sam from the workflow's pet service account — e.g. `samn@broadinstitute.org`
 → `azul_token/samn.txt`). `azul_token_bucket` defaults to `fc-secure-886bea29-8c4e-4568-920a-a8cfee18e659`
-(a secure Terra workspace bucket). You upload your token there after copying it from the Azul Swagger
-UI (steps in the [README](../README.md#2-upload-your-azul-token)). No token at
+(a secure Terra workspace bucket). `anvil-release-qc azul-login` uploads your token there. No token at
 that path ⇒ Azul is called anonymously (open-access only); a token that can't be read or has < 10 min left
 aborts the run with exit code **2** (retryable).
 
@@ -167,10 +166,9 @@ it's a safety setting you want readable in the versioned config.
 Controlled-access is **security-team approved** (no restrictions — all AnVIL data) and gated behind an
 explicit, default-off opt-in. To QC a controlled-access snapshot:
 
-1. **Get a fresh Azul token** from the Azul Swagger UI and **upload it** to
-   `gs://<azul_token_bucket>/azul_token/<username>.txt` (controlled data needs a token; it lasts ~1 h;
-   your account needs write access to the bucket). Steps:
-   [README → Upload your Azul token](../README.md#2-upload-your-azul-token).
+1. **Mint a fresh Azul token** locally: `anvil-release-qc azul-login --tier prod` (controlled data needs a
+   token; it lasts ~1 h). It validates the token and **uploads it** to
+   `gs://<azul_token_bucket>/azul_token/<username>.txt` (your account needs write access to the bucket).
 2. **Set `allow_controlled_access = true`** on `anvil_data_explorer_qc.wdl` and submit the workflow
    **as yourself** — it reads the token for the submitting user. The run then permits any `consentCode`
    and logs a controlled-access audit `WARNING`.

@@ -222,9 +222,9 @@ flow itself is specified in [`docs/export_import_flow.md`](docs/export_import_fl
   `google.auth.default()` for REST bearer tokens *and* the BigQuery client; tokens auto-refresh, so
   long ops survive the ~1 h expiry.
 - **Azul needs its own token** — it rejects the gcloud ADC token (requires `azp` == Azul's OAuth
-  client). Operators copy one from the Azul Swagger UI and upload it by hand (the README's documented
-  route; the `anvil-release-qc azul-login` helper does the same, validating via Google `tokeninfo` first)
-  to `gs://<azul_token_bucket>/azul_token/<username>.txt`, `<username>` = the Sam-resolved Terra email before the `@`; bucket default `fc-secure-886bea29-8c4e-4568-920a-a8cfee18e659`,
+  client). Capture one interactively with `anvil-release-qc azul-login` (validated via Google `tokeninfo`,
+  then **uploaded** to `gs://<azul_token_bucket>/azul_token/<username>.txt`, `<username>` = the
+  Sam-resolved Terra email before the `@`; bucket default `fc-secure-886bea29-8c4e-4568-920a-a8cfee18e659`,
   `azul_token_bucket` WDL input / `--azul-token-bucket`). Every `ade-qc` run — local or a Terra workflow
   (the pet SA resolves to its owner) — reads the running user's file; the batch runner checks the same
   file. No token there ⇒ anonymous (open-access only); unreadable / near-expiry ⇒ exit 2. See

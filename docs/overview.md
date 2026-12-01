@@ -34,6 +34,7 @@ This tool replaces the manual checks with API-driven automation that:
 |---|---|---|
 | **`ade-qc`** (`anvil_data_explorer_qc.wdl`) | exports a snapshot into a new Analysis Workspace through the **ADE/Azul** export, then checks that workspace against the snapshot (tables, rows, columns, auth domain) | TDR → ADE → AW |
 | **`tdr-qc`** (`tdr_qc.wdl`) | the same end result through a **direct TDR export** (no ADE/Azul), for very large datasets that fail the ADE export | TDR → AW |
+| **`azul-login`** | captures your Azul token and uploads it to the token bucket, where `ade-qc` runs read it | (auth) |
 | **`load-release-table`** | builds a release's `anvil<N>_qc` data table from the release-tracking sheet ([release_table.md](release_table.md)) | (setup) |
 
 The flows themselves, endpoint by endpoint: [export_import_flow.md](export_import_flow.md) (`ade-qc`) and
@@ -109,9 +110,8 @@ AnVIL data). It's enabled by an **explicit, default-off opt-in**, `--allow-contr
 `allow_controlled_access` (WDL input), so the default stays fail-closed and every controlled-access run is
 a deliberate, audit-logged choice; layers 2–4 apply regardless. The production method configs set it to
 `true` (see [wdl/README.md](../wdl/README.md#production-inputs-no-workspace-data-needed) for why that is
-safe). Controlled `ade-qc` runs also need an Azul token, copied from the Azul Swagger UI and uploaded to
-`gs://<azul_token_bucket>/azul_token/<username>.txt`, where each run reads it (steps in the
-[README](../README.md#2-upload-your-azul-token)).
+safe). Controlled `ade-qc` runs also need an Azul token, uploaded by `anvil-release-qc azul-login` to
+`gs://<azul_token_bucket>/azul_token/<username>.txt` and read from there by each run.
 
 See [`src/anvil_release_qc/safety.py`](../src/anvil_release_qc/safety.py) and risk **R8** in
 [risk_register.md](risk_register.md).
