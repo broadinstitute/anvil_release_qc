@@ -7,6 +7,9 @@ release). A ``1`` in ``anvil<N>`` (matched ignoring case) means the snapshot is 
 For release N this reads every row marked ``1`` in ``anvil<N>`` and upserts it into the table
 ``anvil<N>_qc`` of the given workspace (default ``anvil-developer-work/anvil_release_qc``), keyed by
 ``anvil<N>_qc_id`` = the snapshot id -- the table the QC workflows and ``qc-batch-runner`` run against.
+It then upserts the set table ``anvil<N>_qc_set``: those rows split, in sheet order, into sets of at most
+``DEFAULT_SET_BATCH_SIZE`` (150) snapshots, ``anvil<N>_qc_set_1``, ``anvil<N>_qc_set_2``, ... -- so a
+release can be launched in Terra one batch at a time (entity type ``anvil<N>_qc_set``).
 Reading the sheet uses pyops ``GoogleSheets`` as the ops team's Sheets service account (key read from
 Secret Manager, ``DEFAULT_SHEETS_SA_SECRET``), or as the ambient ADC; the upload uses pyops
 ``TerraWorkspace.upload_metadata_with_batch_upsert`` (an upsert: existing rows are updated, never deleted).
@@ -30,6 +33,8 @@ DEFAULT_WORKSPACE_NAME = "anvil_release_qc"
 # google-sheets-sa@ops-team-metrics.iam.gserviceaccount.com (the sheet must be shared with it). Personal
 # ADC can't be used for Sheets: Google blocks gcloud's sign-in from asking for the Sheets scope.
 DEFAULT_SHEETS_SA_SECRET = "projects/ops-team-metrics/secrets/sheets_sa/versions/latest"
+# Default number of snapshots per ``anvil<N>_qc_set`` row (``--set-batch-size``).
+DEFAULT_SET_BATCH_SIZE = 150
 # The sheet's header row (1-based); row 1 above it is a title/grouping row.
 HEADER_ROW = 2
 
@@ -67,6 +72,52 @@ class ReleaseTable:
     def upsert_payload(self) -> dict:
         """The ``table_data`` argument for pyops ``upload_metadata_with_batch_upsert``."""
         return {self.table_name: {"table_id_column": self.id_column, "row_data": self.rows}}
+
+    @property
+    def set_table_name(self) -> str:
+        return f"{self.table_name}_set"
+
+    @property
+    def set_id_column(self) -> str:
+        return f"{self.set_table_name}_id"
+
+    @property
+    def set_members_column(self) -> str:
+        """The set's member-list column; Terra names it ``<member type>s`` (like ``sample_set.samples``)."""
+        return f"{self.table_name}s"
+
+    def set_rows(self, batch_size: int = DEFAULT_SET_BATCH_SIZE) -> list[dict]:
+        """The ``anvil<N>_qc_set`` rows: the table's rows, in order, in sets of at most ``batch_size``.
+
+        Set ids are ``anvil<N>_qc_set_<k>`` (k from 1, zero-padded to the same width so they sort in
+        order); each set's member column is a list of references to its ``anvil<N>_qc`` rows.
+        """
+        if batch_size < 1:
+            raise ValueError(f"Set batch size must be a positive integer, got {batch_size}.")
+        batches = [self.rows[i : i + batch_size] for i in range(0, len(self.rows), batch_size)]
+        width = len(str(len(batches)))
+        return [
+            {
+                self.set_id_column: f"{self.set_table_name}_{k:0{width}d}",
+                self.set_members_column: {
+                    "itemsType": "EntityReference",
+                    "items": [
+                        {"entityType": self.table_name, "entityName": row[self.id_column]}
+                        for row in batch
+                    ],
+                },
+            }
+            for k, batch in enumerate(batches, start=1)
+        ]
+
+    def set_upsert_payload(self, batch_size: int = DEFAULT_SET_BATCH_SIZE) -> dict:
+        """The ``table_data`` argument that upserts the ``anvil<N>_qc_set`` rows."""
+        return {
+            self.set_table_name: {
+                "table_id_column": self.set_id_column,
+                "row_data": self.set_rows(batch_size),
+            }
+        }
 
 
 def spreadsheet_id(sheet: str) -> str:
@@ -182,11 +233,15 @@ def load_release_table(
     sheets_sa_secret: Optional[str] = DEFAULT_SHEETS_SA_SECRET,
     secret_credentials=None,
     values: Optional[list[list[str]]] = None,
+    set_batch_size: int = DEFAULT_SET_BATCH_SIZE,
 ) -> ReleaseTable:
     """Read release ``release`` from the sheet and (unless ``dry_run``) upsert it into ``workspace``
-    (a pyops ``TerraWorkspace``). The sheet is read as the service account whose key is in
+    (a pyops ``TerraWorkspace``): table ``anvil<N>_qc``, then its sets of at most ``set_batch_size``
+    snapshots in ``anvil<N>_qc_set``. The sheet is read as the service account whose key is in
     ``sheets_sa_secret`` (accessed with ``secret_credentials``), or as the ambient ADC when it is empty.
     ``values`` skips the sheet read (tests)."""
+    if set_batch_size < 1:
+        raise ValueError(f"Set batch size must be a positive integer, got {set_batch_size}.")
     if values is None:
         sa_info = (
             read_sheets_service_account(sheets_sa_secret, secret_credentials)
@@ -197,9 +252,20 @@ def load_release_table(
         values = read_worksheet_values(sheet, worksheet, sa_info)
     table = build_release_table(values, release)
     logger.info("Release %d: %d snapshot(s) marked in anvil%d.", release, len(table.rows), release)
+    set_payload = table.set_upsert_payload(set_batch_size)
+    set_count = len(set_payload[table.set_table_name]["row_data"])
+    logger.info(
+        "Release %d: %d set(s) of at most %d snapshot(s) for table %r.",
+        release,
+        set_count,
+        set_batch_size,
+        table.set_table_name,
+    )
 
     if dry_run:
-        logger.info("Dry run: not uploading table %r.", table.table_name)
+        logger.info(
+            "Dry run: not uploading tables %r and %r.", table.table_name, table.set_table_name
+        )
         return table
     if workspace is None:
         raise ValueError("workspace is required unless dry_run=True")
@@ -216,5 +282,14 @@ def load_release_table(
         workspace.billing_project,
         workspace.workspace_name,
         table.table_name,
+    )
+    # A separate upsert, after the members exist: each set references anvil<N>_qc rows.
+    logger.info("Upserting %d set(s) into table %r", set_count, table.set_table_name)
+    workspace.upload_metadata_with_batch_upsert(set_payload)
+    logger.info(
+        "Release sets uploaded: %s/%s table %s",
+        workspace.billing_project,
+        workspace.workspace_name,
+        table.set_table_name,
     )
     return table

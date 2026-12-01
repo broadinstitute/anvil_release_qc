@@ -35,7 +35,7 @@ This tool replaces the manual checks with API-driven automation that:
 | **`ade-qc`** (`anvil_data_explorer_qc.wdl`) | exports a snapshot into a new Analysis Workspace through the **ADE/Azul** export, then checks that workspace against the snapshot (tables, rows, columns, auth domain) | TDR → ADE → AW |
 | **`tdr-qc`** (`tdr_qc.wdl`) | the same end result through a **direct TDR export** (no ADE/Azul), for very large datasets that fail the ADE export | TDR → AW |
 | **`azul-login`** | captures your Azul token and uploads it to the token bucket, where `ade-qc` runs read it | (auth) |
-| **`load-release-table`** | builds a release's `anvil<N>_qc` data table from the release-tracking sheet ([release_table.md](release_table.md)) | (setup) |
+| **`load-release-table`** | builds a release's `anvil<N>_qc` data table, and its `anvil<N>_qc_set` batches, from the release-tracking sheet ([release_table.md](release_table.md)) | (setup) |
 
 The flows themselves, endpoint by endpoint: [export_import_flow.md](export_import_flow.md) (`ade-qc`) and
 [tdr_export_flow.md](tdr_export_flow.md) (`tdr-qc`). Running the commands locally rather than as Terra

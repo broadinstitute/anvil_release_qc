@@ -5,7 +5,8 @@ anvil-release-qc ade-qc --snapshot-id <id> [--tier dev|prod] [--catalog <cat>] [
 anvil-release-qc tdr-qc --snapshot-id <id> [--tier dev|prod] [--dry-run] [--verify-auth]
 anvil-release-qc azul-login [--tier dev|prod] [--azul-token-bucket <b>] [--from-curl] [--no-open]
 anvil-release-qc load-release-table --release <N> [--sheet <id|url>] [--worksheet <tab>] \
-    [--billing-project <ns>] [--workspace-name <name>] [--sheets-sa-secret <secret>] [--dry-run]
+    [--billing-project <ns>] [--workspace-name <name>] [--sheets-sa-secret <secret>] \
+    [--set-batch-size <n>] [--dry-run]
 
 Every command also takes [--billing-project <p>] [--billing-google-project-id <id>] (prod defaults:
 anvil-developer-work / terra-ec38e08d) and an optional local [--config path] (see config.py).
@@ -43,6 +44,7 @@ from anvil_release_qc.config import (
 from anvil_release_qc.logging_setup import log_run_start, setup_simple_logging
 from anvil_release_qc.pipeline import run_ade_qc, run_tdr_qc
 from anvil_release_qc.release_table import (
+    DEFAULT_SET_BATCH_SIZE,
     DEFAULT_SHEETS_SA_SECRET,
     DEFAULT_SPREADSHEET_ID,
     DEFAULT_WORKSHEET,
@@ -321,6 +323,13 @@ def load_release_table_cmd(
     workspace_name: str = typer.Option(
         DEFAULT_WORKSPACE_NAME, "--workspace-name", help="Terra workspace to load the table into."
     ),
+    set_batch_size: int = typer.Option(
+        DEFAULT_SET_BATCH_SIZE,
+        "--set-batch-size",
+        min=1,
+        help="Snapshots per row of the anvil<N>_qc_set table (the release's rows, in sheet order, "
+        "split into sets of at most this many).",
+    ),
     tier: Optional[str] = TIER_OPT,
     config: Optional[Path] = CONFIG_OPT,
     dry_run: bool = typer.Option(
@@ -331,7 +340,9 @@ def load_release_table_cmd(
 
     Reads every row with Anvil<N> = 1 on the sheet's tab and upserts it into table anvil<N>_qc
     (id column anvil<N>_qc_id = the snapshot id; plus catalog = anvil<N>, first_release, public,
-    schema_version, snapshot_id, snapshot_name). Existing rows are updated, never deleted.
+    schema_version, snapshot_id, snapshot_name), then upserts table anvil<N>_qc_set: those rows in
+    sets of at most --set-batch-size (default 150), anvil<N>_qc_set_1, _2, ... Existing rows are
+    updated, never deleted.
     """
     resolved = resolve_settings(config, tier, require=())  # billing is unused here
     _logger = setup_simple_logging()
@@ -343,6 +354,7 @@ def load_release_table_cmd(
         release=release,
         worksheet=worksheet,
         workspace=f"{billing_project}/{workspace_name}",
+        set_batch_size=set_batch_size,
         dry_run=dry_run,
     )
     creds = credentials_for_tier(resolved)
@@ -361,6 +373,7 @@ def load_release_table_cmd(
             dry_run=dry_run,
             sheets_sa_secret=sheets_sa_secret,
             secret_credentials=creds,
+            set_batch_size=set_batch_size,
         )
     except ReleaseSheetError as exc:
         _logger.error("%s", exc)

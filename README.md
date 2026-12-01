@@ -144,7 +144,7 @@ review: [docs/comparison.md](docs/comparison.md).
 
 - [docs/overview.md](docs/overview.md): the AnVIL pipeline, what each command checks, reading the report, the security model.
 - [docs/operator_onboarding.md](docs/operator_onboarding.md): credentials, access, and troubleshooting errors.
-- [docs/release_table.md](docs/release_table.md): `load-release-table` in detail.
+- [docs/release_table.md](docs/release_table.md): `load-release-table` in detail, including the `anvil<N>_qc_set` batches.
 - [docs/running_locally.md](docs/running_locally.md): running `ade-qc` / `tdr-qc` from your machine instead of Terra, and `--verify-auth`.
 - [wdl/README.md](wdl/README.md): the WDLs, their inputs and outputs, and publishing the Docker image.
 - [docs/comparison.md](docs/comparison.md): what the comparison checks, and its limits.

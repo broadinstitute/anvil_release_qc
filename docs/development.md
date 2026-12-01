@@ -13,7 +13,7 @@ anvil_release_qc/
 │   ├── auth.py, azul_auth.py #   Google ADC + Terra-user resolution (logged); Azul token capture
 │   ├── safety.py             #   the fail-closed safety model (consent gate, signed-URL containment, …)
 │   ├── pipeline.py           #   the wired export/import + QC flows
-│   ├── release_table.py      #   release-tracking sheet → anvil<N>_qc data table
+│   ├── release_table.py      #   release-tracking sheet → anvil<N>_qc data table + anvil<N>_qc_set batches
 │   ├── clients/              #   HTTP clients: azul (+ redacting base); `toolkit.py` runs pyops-service-toolkit's TDR / TerraWorkspace / Terra (Sam) under the same token pinning + redaction; `firecloud.py` (import job), `rawls.py` (auth-domain helper)
 │   └── compare/              #   comparison engine: sources, engine, report, qc, …
 ├── wdl/                      # Terra/WDL wrappers + deploy guide (README.md)

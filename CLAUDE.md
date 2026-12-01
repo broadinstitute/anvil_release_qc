@@ -11,7 +11,7 @@ prod billing defaults), `auth` (ADC per tier + Sam-resolved Terra user, logged),
 (structured, secret-redacted request/response logging), `timing` (per-stage durations), `clients/` (base
 + `toolkit` (pyops `TDR` / `TerraWorkspace` / `Terra` behind `GuardedRunRequest`), `tdr`, `azul`, `rawls`, `firecloud`), `bigquery` (Azul `dataset_id` resolution + snapshot
 **data-volume metrics**), `workspace` (naming), `compare/` (the comparison seams: `sources`, `profile`,
-`engine`, `report`, `authdomain`, `qc`), `safety` (the 4-layer controlled-access defense), `release_table` (sheet → `anvil<N>_qc` table),
+`engine`, `report`, `authdomain`, `qc`), `safety` (the 4-layer controlled-access defense), `release_table` (sheet → `anvil<N>_qc` table + `anvil<N>_qc_set` batches),
 `pipeline` (the wired flows), and `cli` (Typer: `ade-qc`, `tdr-qc`, `azul-login`).
 
 **Two operations — two export routes share one QC tail:**
@@ -24,7 +24,8 @@ prod billing defaults), `auth` (ADC per tier + Sam-resolved Terra user, logged),
 
 **`load-release-table`** ([`docs/release_table.md`](docs/release_table.md); **local-only** — no WDL, because
 the Terra workspace's VPC Service Controls perimeter blocks the Sheets API) builds a release's `anvil<N>_qc` data table from the release-tracking Google Sheet (rows with
-`Anvil<N>` = 1, via pyops `GoogleSheets` + `upload_metadata_with_batch_upsert`).
+`Anvil<N>` = 1, via pyops `GoogleSheets` + `upload_metadata_with_batch_upsert`), plus an `anvil<N>_qc_set`
+table grouping those rows into sets of at most 150 (`--set-batch-size`) for batch launches.
 
 The standalone `compare` (re-QC an existing workspace) and `compare-ingest` (`ADSW → TDR` ingestion
 completeness) commands and their WDLs were **removed** (2026-11, v0.3.7) — only the two export flows are
