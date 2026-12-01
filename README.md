@@ -138,7 +138,8 @@ workflows.
 
 `load-release-table` reads the release-tracking Google Sheet (tab `AnVIL Prod`) and upserts every
 snapshot marked `1` in `anvil<N>` into table `anvil<N>_qc` (default workspace
-`anvil-developer-work/anvil_release_qc`). It runs **locally only**: there is no WDL, because the Terra
+`anvil-developer-work/anvil_release_qc`), then groups them into table `anvil<N>_qc_set` in sets of at most
+150 snapshots (`--set-batch-size <n>` to change), for launching the QC a batch at a time. It runs **locally only**: there is no WDL, because the Terra
 workspace's VPC Service Controls perimeter blocks the Google Sheets API from workflow VMs.
 
 **One-time access setup.** The sheet is read as the ops Sheets service account
@@ -167,7 +168,8 @@ pip install -r requirements.txt && pip install --no-deps -e .
 gcloud auth application-default login            # your Broad account; no extra scopes needed
 
 anvil-release-qc load-release-table --release 16 --dry-run   # read the sheet, log the row count only
-anvil-release-qc load-release-table --release 16             # upload anvil16_qc
+anvil-release-qc load-release-table --release 16             # upload anvil16_qc + anvil16_qc_set
+anvil-release-qc load-release-table --release 16 --set-batch-size 100   # sets of 100 instead of 150
 ```
 
 Use `pyenv activate`, not `pyenv local` (which would rewrite the committed `.python-version`). Logs go to
@@ -323,7 +325,7 @@ ruff check . && ruff format --check .   # lint + format
 - [`docs/services.md`](docs/services.md) — service registry (repos, OpenAPI specs, per-tier URLs).
 - [`docs/export_import_flow.md`](docs/export_import_flow.md) — the resolved ADE→Terra export/import API flow.
 - [`docs/tdr_export_flow.md`](docs/tdr_export_flow.md) — the resolved TDR-direct→Terra export/import API flow (`tdr-qc`).
-- [`docs/release_table.md`](docs/release_table.md) — `load-release-table`: build a release's `anvil<N>_qc` table from the tracking sheet.
+- [`docs/release_table.md`](docs/release_table.md) — `load-release-table`: build a release's `anvil<N>_qc` table (and its `anvil<N>_qc_set` batches) from the tracking sheet.
 - [`docs/qc_batch_runner.md`](docs/qc_batch_runner.md) — `qc-batch-runner`: batch execution of a QC pipeline over many snapshots.
 - [`docs/comparison.md`](docs/comparison.md) — what the comparisons check, and their limits.
 - [`docs/risk_register.md`](docs/risk_register.md) — tracked project risks (incl. R8, the DMI risk).

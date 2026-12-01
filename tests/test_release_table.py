@@ -99,6 +99,69 @@ def test_upsert_payload_uses_table_id_column():
     assert [r["snapshot_id"] for r in payload["anvil15_qc"]["row_data"]] == ["uuid-a", "uuid-c"]
 
 
+def _many(n):
+    return build_release_table(
+        _sheet(*[_row(f"ANVIL_{i}", f"uuid-{i}", anvil16="1") for i in range(n)]), 16
+    )
+
+
+def _members(set_row):
+    return [item["entityName"] for item in set_row["anvil16_qcs"]["items"]]
+
+
+def test_sets_default_to_batches_of_150():
+    table = _many(320)
+    payload = table.set_upsert_payload()
+    assert list(payload) == ["anvil16_qc_set"]
+    assert payload["anvil16_qc_set"]["table_id_column"] == "anvil16_qc_set_id"
+    sets = payload["anvil16_qc_set"]["row_data"]
+    assert [s["anvil16_qc_set_id"] for s in sets] == [
+        "anvil16_qc_set_1",
+        "anvil16_qc_set_2",
+        "anvil16_qc_set_3",
+    ]
+    assert [len(_members(s)) for s in sets] == [150, 150, 20]
+    # Every snapshot is in exactly one set, in sheet order.
+    assert [m for s in sets for m in _members(s)] == [f"uuid-{i}" for i in range(320)]
+    assert sets[0]["anvil16_qcs"]["itemsType"] == "EntityReference"
+    assert sets[0]["anvil16_qcs"]["items"][0] == {
+        "entityType": "anvil16_qc",
+        "entityName": "uuid-0",
+    }
+
+
+def test_set_batch_size_is_configurable_and_ids_sort_in_order():
+    sets = _many(25).set_rows(batch_size=2)
+    assert len(sets) == 13
+    assert sets[0]["anvil16_qc_set_id"] == "anvil16_qc_set_01"
+    assert sets[-1]["anvil16_qc_set_id"] == "anvil16_qc_set_13"
+    assert _members(sets[-1]) == ["uuid-24"]
+
+
+def test_one_set_when_batch_covers_release():
+    sets = build_release_table(SHEET, 16).set_rows()
+    assert sets == [
+        {
+            "anvil16_qc_set_id": "anvil16_qc_set_1",
+            "anvil16_qcs": {
+                "itemsType": "EntityReference",
+                "items": [
+                    {"entityType": "anvil16_qc", "entityName": "uuid-a"},
+                    {"entityType": "anvil16_qc", "entityName": "uuid-b"},
+                ],
+            },
+        }
+    ]
+
+
+@pytest.mark.parametrize("size", [0, -1])
+def test_set_batch_size_must_be_positive(size):
+    with pytest.raises(ValueError, match="positive"):
+        build_release_table(SHEET, 16).set_rows(size)
+    with pytest.raises(ValueError, match="positive"):
+        load_release_table(16, values=SHEET, dry_run=True, set_batch_size=size)
+
+
 def test_short_rows_are_padded():
     # The Sheets API drops trailing empty cells, so a row can be shorter than the header.
     short = _row("ANVIL_e", "uuid-e", anvil16="1")
@@ -151,10 +214,18 @@ class _FakeWorkspace:
         self.uploads.append((table_data, force))
 
 
-def test_load_uploads_payload():
+def test_load_uploads_table_then_sets():
     ws = _FakeWorkspace()
     table = load_release_table(16, workspace=ws, values=SHEET)
-    assert ws.uploads == [(table.upsert_payload(), False)]
+    assert ws.uploads == [(table.upsert_payload(), False), (table.set_upsert_payload(), False)]
+
+
+def test_load_passes_set_batch_size():
+    ws = _FakeWorkspace()
+    table = load_release_table(16, workspace=ws, values=SHEET, set_batch_size=1)
+    sets = ws.uploads[1][0]["anvil16_qc_set"]["row_data"]
+    assert [s["anvil16_qc_set_id"] for s in sets] == ["anvil16_qc_set_1", "anvil16_qc_set_2"]
+    assert ws.uploads[1][0] == table.set_upsert_payload(1)
 
 
 def test_dry_run_uploads_nothing():
@@ -189,7 +260,26 @@ def test_cli_dry_run_defaults(monkeypatch, no_log_setup):
         "dry_run": True,
         "sheets_sa_secret": "projects/ops-team-metrics/secrets/sheets_sa/versions/latest",
         "secret_credentials": "CREDS",
+        "set_batch_size": 150,
     }
+
+
+def test_cli_set_batch_size(monkeypatch, no_log_setup):
+    seen = {}
+    monkeypatch.setattr(cli, "load_release_table", lambda release, **kw: seen.update(kw))
+    result = CliRunner().invoke(
+        cli.app, ["load-release-table", "-r", "16", "--dry-run", "--set-batch-size", "50"]
+    )
+    assert result.exit_code == 0, result.output
+    assert seen["set_batch_size"] == 50
+
+
+def test_cli_rejects_non_positive_set_batch_size(monkeypatch, no_log_setup):
+    monkeypatch.setattr(cli, "load_release_table", lambda release, **kw: None)
+    result = CliRunner().invoke(
+        cli.app, ["load-release-table", "-r", "16", "--dry-run", "--set-batch-size", "0"]
+    )
+    assert result.exit_code == 2
 
 
 def test_cli_sheet_error_exits_1(monkeypatch, no_log_setup, caplog):

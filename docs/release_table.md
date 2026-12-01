@@ -2,7 +2,8 @@
 
 Each AnVIL release is QC'd from one Terra data table, `anvil<N>_qc`, with one row per snapshot. The
 `load-release-table` command builds that table from the AnVIL release-tracking Google Sheet, so it
-doesn't have to be assembled by hand.
+doesn't have to be assembled by hand, plus a set table, `anvil<N>_qc_set`, that splits the release into
+batches for launching the QC workflows a batch at a time.
 
 ## What it does
 
@@ -27,17 +28,32 @@ doesn't have to be assembled by hand.
 | `snapshot_id` | `Snapshot UUID` |
 | `snapshot_name` | `Snapshot Name` |
 
+4. Upserts table **`anvil<N>_qc_set`**: the same rows, in sheet order, split into sets of at most
+   **150** snapshots (`--set-batch-size <n>` to change). The sets are named `anvil<N>_qc_set_1`,
+   `anvil<N>_qc_set_2`, ... (zero-padded when there are 10 or more, e.g. `anvil<N>_qc_set_01`, so they
+   sort in order), and each set's member column, **`anvil<N>_qcs`**, lists its `anvil<N>_qc` rows
+   (Terra's `<member type>s` convention, like `sample_set.samples`). Every snapshot is in exactly one
+   set. It is a second upsert, after `anvil<N>_qc`, so the members exist when the sets reference them.
+
+   To QC one batch in Terra, launch the workflow on entity type `anvil<N>_qc`, select a set row, and
+   use the expression `this.anvil<N>_qcs` (one run per snapshot in the set).
+
 Headers are matched ignoring case and any parenthetical note, so `Snapshot Name (duplicate, invalid
 name)` matches `Snapshot Name`. Values are copied as text, as they appear in the sheet.
 
 It is an **upsert**: rows already in the table are updated and new ones added; rows are **never
 deleted**. A snapshot that was removed from the release in the sheet stays in the table until it is
-deleted in Terra.
+deleted in Terra. The same holds for sets: a set's member list is replaced on each run, but a set
+left over from an earlier run is not deleted -- e.g. rerunning with a larger `--set-batch-size` (fewer
+sets) leaves the old higher-numbered sets in place, still listing their old members. Delete those in
+Terra if you change the batch size or the release shrinks.
 
 It **fails without uploading anything** (exit 1) when:
 - the tab has no `anvil<N>` column, or is missing one of the columns above;
 - no row has `anvil<N>` = 1;
 - a selected row has no `Snapshot UUID`, or two selected rows share one.
+
+`--set-batch-size` must be at least 1 (exit 2 otherwise).
 
 ## Access
 
@@ -63,14 +79,17 @@ normal `gcloud auth application-default login` is enough (it covers the secret a
 
 ```bash
 anvil-release-qc load-release-table --release 16 --dry-run   # read the sheet, log the row count only
-anvil-release-qc load-release-table --release 16             # upload table anvil16_qc
+anvil-release-qc load-release-table --release 16             # upload anvil16_qc and anvil16_qc_set
+anvil-release-qc load-release-table --release 16 --set-batch-size 100   # sets of 100 instead of 150
 ```
 
 Options: `--sheet <id or URL>`, `--worksheet <tab>`, `--sheets-sa-secret <secret version>`,
-`--billing-project <namespace>`, `--workspace-name <name>`, `--tier` (default prod).
+`--billing-project <namespace>`, `--workspace-name <name>`, `--set-batch-size <n>` (default 150),
+`--tier` (default prod).
 
 Output is INFO-level console logging (`INFO: <time> : <message>`): who you are running as, the service
-account reading the sheet, how many snapshots are marked for the release, and the upload result. It
+account reading the sheet, how many snapshots are marked for the release, how many sets they make, and
+the upload results. It
 writes no log file and does not log individual rows or the upload request.
 
 ## Why there is no WDL
