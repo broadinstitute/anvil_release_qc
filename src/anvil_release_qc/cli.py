@@ -233,6 +233,15 @@ def workspace_create_delete_cmd(
     index: int = typer.Option(..., "--index", min=1, help="1-based workspace number (Test_Workspace_<index>)."),
     total: int = typer.Option(..., "--total", min=1, help="Total number of workspaces in this test (sets name padding)."),
     result_file: Optional[Path] = typer.Option(None, "--result-file", help="Write the result as JSON here."),
+    table_name: Optional[str] = typer.Option(
+        None, "--table-name", help="Upsert this run's result as one row of this data table."
+    ),
+    results_workspace_namespace: str = typer.Option(
+        DEFAULT_WORKSPACE_NAMESPACE, "--results-workspace-namespace", help="Namespace of the workspace holding the table."
+    ),
+    results_workspace_name: str = typer.Option(
+        DEFAULT_WORKSPACE_NAME, "--results-workspace-name", help="Workspace holding the table."
+    ),
     tier: Optional[str] = TIER_OPT,
     config: Optional[Path] = CONFIG_OPT,
     billing_project: Optional[str] = "ops-integration-billing",
@@ -247,7 +256,7 @@ def workspace_create_delete_cmd(
     )
     creds = credentials_for_tier(resolved)
     resolve_tier_identity(creds, resolved)
-    result = run_workspace_create_delete(tier=resolved, token_provider=lambda: bearer_token(creds), workspace_name=name, billing_project=billing_project, result_file=result_file)
+    result = run_workspace_create_delete(tier=resolved, token_provider=lambda: bearer_token(creds), workspace_name=name, billing_project=billing_project, result_file=result_file, results_workspace=(results_workspace_namespace, results_workspace_name), table_name=table_name)
     if result.error:
         raise typer.Exit(1)
 

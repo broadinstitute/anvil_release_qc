@@ -3,19 +3,24 @@ version 1.0
 # Workspace-creation limits test (POD-3437): create N empty Terra workspaces concurrently, delete each as
 # soon as it exists, and record how long each create and delete took.
 #
-# ONE input: number_of_workspaces. One task is scattered that wide; shard i (1-based) creates
+# Inputs: number_of_workspaces and table_name (results workspace is optional, defaulting to the release-QC one). One task is scattered that wide; shard i (1-based) creates
 # Test_Workspace_01, Test_Workspace_02, ... (zero-padded to >= 2 digits), deletes it, and reports its name
 # plus create/delete durations in seconds. Uses the prod tier and the default prod billing project
 # (anvil-developer-work); the workspaces live only for the duration of the shard. Names are fixed, so
 # don't run two submissions at once (a second would hit 409 name-exists).
 #
-# Outputs are arrays, one element per workspace (index-aligned), mapped into the workspace data table by
-# workspace_create_delete_test.outputs.json. A failed create/delete is recorded (name + error text) and
+# Each shard upserts ONE ROW into table_name (in results_workspace_*) via pyops: row id = workspace name,
+# plus create_seconds, delete_seconds (-1 = no delete), created, deleted, error. The array outputs below
+# are kept as a convenience. A failed create/delete is recorded (name + error text) and
 # fails that shard AFTER its outputs are written.
 
 workflow WorkspaceCreateDeleteTest {
     input {
         Int number_of_workspaces
+        String table_name
+        # Workspace whose data table receives the results (defaults: the release-QC workspace).
+        String results_workspace_namespace = "anvil-developer-work"
+        String results_workspace_name = "anvil_release_qc"
     }
 
     String docker = "us-central1-docker.pkg.dev/operations-portal-427515/anvil-qc/anvil-release-qc:0.5.0"
@@ -25,6 +30,9 @@ workflow WorkspaceCreateDeleteTest {
             input:
                 workspace_index = workspace_number + 1,
                 total_workspaces = number_of_workspaces,
+                table_name = table_name,
+                results_workspace_namespace = results_workspace_namespace,
+                results_workspace_name = results_workspace_name,
                 docker = docker
         }
     }
@@ -36,6 +44,9 @@ workflow WorkspaceCreateDeleteTest {
     }
 
     parameter_meta {
+        table_name: "Data table to write results to: one row per workspace (row id column <table_name>_id = workspace name; columns create_seconds, delete_seconds, created, deleted, error). Created if absent."
+        results_workspace_namespace: "Namespace of the workspace that holds that table."
+        results_workspace_name: "Name of the workspace that holds that table."
         number_of_workspaces: "How many workspaces to create (and delete), concurrently. 10 -> Test_Workspace_01 .. Test_Workspace_10."
     }
 }
@@ -44,6 +55,9 @@ task create_and_delete_workspace {
     input {
         Int workspace_index
         Int total_workspaces
+        String table_name
+        String results_workspace_namespace
+        String results_workspace_name
         String docker
     }
 
@@ -55,6 +69,9 @@ task create_and_delete_workspace {
             --index ~{workspace_index} \
             --total ~{total_workspaces} \
             --tier prod \
+            --table-name "~{table_name}" \
+            --results-workspace-namespace "~{results_workspace_namespace}" \
+            --results-workspace-name "~{results_workspace_name}" \
             --result-file result.json
         EXIT=$?
         set -e

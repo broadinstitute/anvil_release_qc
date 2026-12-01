@@ -81,18 +81,54 @@ def run_create_delete(workspace: TerraWorkspace) -> CreateDeleteResult:
     return result
 
 
+def upsert_result_row(
+    results_workspace: TerraWorkspace, table_name: str, result: CreateDeleteResult
+) -> None:
+    """Upsert ``result`` as ONE row of ``table_name`` in ``results_workspace`` (row id = workspace name)."""
+    id_column = f"{table_name}_id"
+    row = {
+        id_column: result.workspace_name,
+        "create_seconds": round(result.create_seconds, 1),
+        # -1 = the delete never happened (create failed) or failed.
+        "delete_seconds": -1 if result.delete_seconds is None else round(result.delete_seconds, 1),
+        "created": result.created,
+        "deleted": result.deleted,
+        "error": result.error,
+    }
+    results_workspace.upload_metadata_with_batch_upsert(
+        {table_name: {"table_id_column": id_column, "row_data": [row]}}
+    )
+    logger.info(
+        "Wrote row %s to table %s in %s/%s",
+        result.workspace_name,
+        table_name,
+        results_workspace.billing_project,
+        results_workspace.workspace_name,
+    )
+
+
 def run_workspace_create_delete(
     tier: ResolvedTier,
     token_provider: Callable[[], str],
     workspace_name: str,
     billing_project: str,
     result_file: Optional[Path] = None,
+    results_workspace: Optional[tuple[str, str]] = None,
+    table_name: Optional[str] = None,
 ) -> CreateDeleteResult:
-    """Create + delete ``workspace_name`` under the tier's billing project; optionally write the result JSON."""
+    """Create + delete ``workspace_name`` under ``billing_project``, then (if ``table_name`` is given)
+    upsert one row into that table of ``results_workspace`` (namespace, name); optionally write the
+    result JSON. The row is written even when the create/delete failed."""
     workspace = make_terra_workspace(
         tier=tier, token_provider=token_provider, namespace=billing_project, name=workspace_name, timeout=CREATE_TIMEOUT
     )
     result = run_create_delete(workspace)
+    if table_name:
+        if results_workspace is None:
+            raise ValueError("results_workspace is required with table_name")
+        upsert_result_row(
+            make_terra_workspace(tier, token_provider, *results_workspace), table_name, result
+        )
     if result_file is not None:
         result_file.write_text(json.dumps(asdict(result)))
     return result

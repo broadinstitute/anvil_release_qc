@@ -1,5 +1,1 @@
-{
-  "WorkspaceCreateDeleteTest.create_seconds": "this.create_seconds",
-  "WorkspaceCreateDeleteTest.delete_seconds": "this.delete_seconds",
-  "WorkspaceCreateDeleteTest.workspace_names": "this.workspace_names"
-}
+{}

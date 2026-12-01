@@ -1,3 +1,4 @@
 {
-  "WorkspaceCreateDeleteTest.number_of_workspaces": 10
+  "WorkspaceCreateDeleteTest.number_of_workspaces": 10,
+  "WorkspaceCreateDeleteTest.table_name": "workspace_create_test"
 }

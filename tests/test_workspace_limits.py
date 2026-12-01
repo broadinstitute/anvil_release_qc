@@ -48,3 +48,23 @@ def test_failed_create_skips_delete():
 def test_failed_delete_recorded():
     r = run_create_delete(FakeWorkspace(fail_delete=True))
     assert r.created and not r.deleted and "delete failed" in r.error
+
+
+def test_upsert_row_shape():
+    from anvil_release_qc.workspace_limits import CreateDeleteResult, upsert_result_row
+
+    class Results:
+        billing_project, workspace_name = "ns", "w"
+        payload = None
+
+        def upload_metadata_with_batch_upsert(self, payload):
+            self.payload = payload
+
+    res = Results()
+    upsert_result_row(res, "t", CreateDeleteResult("Test_Workspace_01", 12.34, None, False, False, "boom"))
+    spec = res.payload["t"]
+    assert spec["table_id_column"] == "t_id"
+    assert spec["row_data"] == [
+        {"t_id": "Test_Workspace_01", "create_seconds": 12.3, "delete_seconds": -1,
+         "created": False, "deleted": False, "error": "boom"}
+    ]
