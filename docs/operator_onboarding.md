@@ -1,16 +1,16 @@
 # Onboarding a new operator
 
 This guide is for a teammate who will **run AnVIL data-release QC** — the `anvil-release-qc` pipelines
-(`ade-qc` / `tdr-qc`) and/or the `qc-batch-runner`. For basic install and
-the command quickstart, start with the [README](../README.md#using-it-quickstart); this doc focuses on
-the **credentials, access, and verification** an operator needs to get set up cleanly.
+(`ade-qc` / `tdr-qc`). For install and the release QC steps, start with the [README](../README.md); this
+doc focuses on the **credentials, access, and verification** an operator needs to get set up cleanly.
 
 ## Read this first: access is Terra's, not the tool's
 
 The tool keeps **no list of allowed users**. At startup it resolves your active credentials to your Terra
 user (via Sam) and **logs** who is running; everything you can actually do is decided by your own Terra
 permissions:
-- access to the **shared QC workspace** (for the batch runner),
+- access to the **QC workspace** `anvil-developer-work/anvil_release_qc` (holds the release data tables
+  and runs the QC workflows),
 - the **`anvil-developer-work`** billing project (where QC workspaces are created) and BigQuery access in
   **`terra-ec38e08d`** (where BigQuery jobs run) — the prod defaults,
 - and, for **controlled datasets**, the relevant NIH/dbGaP access to the data.
@@ -18,11 +18,12 @@ permissions:
 **So enabling an operator = granting those Terra permissions.** Nothing in this repo needs to change.
 
 **Two different Terra workspaces are involved — don't confuse them:**
-- **The shared QC workspace** (`qc_workspace_name`, e.g. `anvil-data-qc-shared`) — one long-lived
-  workspace that holds the QC **data table** and that the **`qc-batch-runner` submits its workflows into**.
-  Running the batch runner requires **write/compute access** to it (Writer-with-compute or Owner). The
-  direct `ade-qc` / `tdr-qc` CLI does **not** use it at all — so a less-privileged account can still run
-  the direct CLI (e.g. to test open-access data) without shared-workspace access.
+- **The QC workspace** (`anvil-developer-work/anvil_release_qc`) — one long-lived workspace that holds
+  each release's QC **data table** (`anvil<N>_qc`, built by `load-release-table`) and where the QC
+  **workflows run** (and where the `qc-batch-runner` submits them). Running workflows there requires
+  **write/compute access** (Writer-with-compute or Owner). The direct `ade-qc` / `tdr-qc` CLI does **not**
+  use it at all — so a less-privileged account can still run the direct CLI (e.g. to test open-access
+  data) without access to it.
 - **The per-run Analysis Workspace** — **every** QC run (whether via the runner *or* the direct CLI)
   creates a **new, real, retained** Terra Analysis Workspace (named like
   `ops-validation-qc_anvil_<ade|tdr>_<snapshot>_<timestamp>`) that receives the exported data and is where you
@@ -33,8 +34,8 @@ permissions:
 ## Setup steps
 
 1. **Terra access.** Get your Terra account granted the permissions listed above (billing project,
-   BigQuery project, shared QC workspace if you'll use the batch runner, and controlled-data access for any
-   controlled datasets you'll QC).
+   BigQuery project, the `anvil_release_qc` QC workspace, and controlled-data access for any controlled
+   datasets you'll QC).
 
 2. **Google credentials (ADC).** `gcloud auth application-default login` as your tier account. **Recommended:**
    save a **per-tier ADC file** and set `adc_credentials_file` in the optional local config, so the tool is *pinned* to that
@@ -48,8 +49,8 @@ permissions:
 
 3. **Optional local config (`config/config.yaml`, gitignored).** Not required for prod — billing defaults to
    `anvil-developer-work` / `terra-ec38e08d`. Copy `config/config.example.yaml` if you want to save local
-   settings: `adc_credentials_file`, the batch runner's `qc_workspace_name` (else pass
-   `--qc-workspace-name`), or billing overrides (required for **dev**, which has no defaults — or pass
+   settings: `adc_credentials_file`, the batch runner's `qc_workspace_name` (`anvil_release_qc`; else
+   pass `--qc-workspace-name`), or billing overrides (required for **dev**, which has no defaults — or pass
    `--billing-project` / `--billing-google-project-id`).
 
 4. **Azul token (needed for `ade-qc` and any controlled-access data).** Run
@@ -86,7 +87,8 @@ fails fast telling you exactly what's missing. This is the quickest way to shake
 
 ## See also
 
-- [README — quickstart](../README.md#using-it-quickstart) — install, config, the common commands.
+- [README](../README.md) — setup and the release QC steps.
+- [running_locally.md](running_locally.md) — running `ade-qc` / `tdr-qc` from the CLI.
 - [qc_batch_runner.md](qc_batch_runner.md) — the batch runner (auth pacing, running under load).
 - [services.md](services.md) — per-tier service endpoints.
 - [risk_register.md](risk_register.md) — **R7** (Azul token), **R8** (controlled-access / DMI).

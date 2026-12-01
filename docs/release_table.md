@@ -66,7 +66,7 @@ the Sheets scope ("This app is blocked"). So:
 - whoever runs the command must be able to **access the secret** with their own Broad account: the
   **Secret Manager Secret Accessor** role (`roles/secretmanager.secretAccessor`) on secret `sheets_sa` in
   project `ops-team-metrics`. Basic Viewer/Editor/Owner roles can't read a secret's value. The grant
-  command is in the [README](../README.md#loading-a-releases-data-table);
+  command is in the [README](../README.md#before-you-start-access);
 - they also need **writer** access to the target workspace, to write its data tables.
 
 The key is read at run time and never logged; the log names only the service account. To read the
@@ -74,7 +74,7 @@ sheet as your own ADC instead (it then needs the Sheets scope), pass `--sheets-s
 
 ## Running it locally
 
-It runs only locally (setup steps in the [README](../README.md#loading-a-releases-data-table)). Your
+It runs only locally (setup steps in the [README](../README.md#local-setup)). Your
 normal `gcloud auth application-default login` is enough (it covers the secret and Terra):
 
 ```bash

@@ -32,7 +32,7 @@ def _tier():
         adc_credentials_file=None,
         terra_billing_project="anvil-developer-work",
         billing_google_project_id="terra-xxxx",
-        qc_workspace_name="anvil-data-qc-shared",
+        qc_workspace_name="anvil_release_qc",
         azul_token_file=None,
         service_urls={"firecloud": "https://fc.example/", "azul": "https://azul.example/"},
     )
@@ -58,7 +58,7 @@ class FakeClient:
         fail_launch=(),  # sids whose create_submission raises
         poll_fail_once=(),  # sids whose FIRST get_submission raises (then terminal)
     ):
-        self.namespace, self.name = "anvil-developer-work", "anvil-data-qc-shared"
+        self.namespace, self.name = "anvil-developer-work", "anvil_release_qc"
         self._configs = list(method_configs or [])
         self._entities = dict(entities or {})
         self._ws_attrs = dict(ws_attrs or {})
