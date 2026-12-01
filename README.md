@@ -80,13 +80,16 @@ credentials). Do this right before you launch `ade-qc` runs; `tdr-qc` doesn't ne
 anvil-release-qc azul-login --tier prod
 ```
 
-It opens the Azul Swagger UI and prompts you through it:
+It opens the Azul Swagger UI (<https://service.explore.anvilproject.org/swagger/index.html>) and
+prompts you through it:
 
 1. Click **Authorize** and sign in with your Broad account.
-2. Expand any `GET` operation, click **Try it out**, then **Execute**.
-3. In the **Curl** box, copy the value after `Authorization: Bearer` and paste it at the prompt.
+2. Expand the first `GET` method, click **Try it out**, then **Execute**.
+3. In the **Curl** box, copy the value after `Authorization: Bearer` (or the whole curl line) and paste
+   it at the prompt.
 
-The command checks the token and uploads it to
+The command then checks the token with Google (it must be issued to Azul's sign-in client and not be
+expired), warns if it belongs to a different account from your Terra user, and uploads it to
 `gs://fc-secure-886bea29-8c4e-4568-920a-a8cfee18e659/azul_token/<username>.txt`, where `<username>` is
 your Terra email before the `@`. Every `ade-qc` workflow you submit reads your token from there; you
 never paste it into Terra.
