@@ -53,11 +53,16 @@ permissions:
    pass `--qc-workspace-name`), or billing overrides (required for **dev**, which has no defaults — or pass
    `--billing-project` / `--billing-google-project-id`).
 
-4. **Azul token (needed for `ade-qc` and any controlled-access data).** Run
-   `anvil-release-qc azul-login --tier <t>`. It mints a token for **whichever Google account you sign in as**,
-   so make sure that's your tier account. It **uploads** the token to
+4. **Azul token (needed for `ade-qc` and any controlled-access data).** Get one from the Azul Swagger UI
+   (prod: <https://service.explore.anvilproject.org/swagger/index.html>; dev:
+   <https://service.anvil.gi.ucsc.edu/swagger/index.html>): click **Authorize** and sign in, run the first
+   `GET` method (**Try it out**, **Execute**), and copy the value after `Authorization: Bearer` in the
+   **Curl** box. The token is for **whichever Google account you sign in as**, so make sure that's your
+   tier account. Upload it to
    `gs://fc-secure-886bea29-8c4e-4568-920a-a8cfee18e659/azul_token/<username>.txt` (`<username>` = your
-   Terra email before the `@`; you need write access to that bucket). Every `ade-qc` run you start —
+   Terra email before the `@`; you need write access to that bucket), e.g. with the token on your
+   clipboard: `pbpaste | gcloud storage cp - gs://…/azul_token/<username>.txt`. Full steps:
+   [README → Upload your Azul token](../README.md#2-upload-your-azul-token). Every `ade-qc` run you start —
    locally, as a Terra workflow, or via the batch runner — reads it from there. The token is short-lived
    (~1 h) and is manually refreshed periodically during long runs. (Open-access-only runs need no token.)
 
@@ -82,7 +87,7 @@ fails fast telling you exactly what's missing. This is the quickest way to shake
 | "Could not authenticate … credentials … missing or expired" | ADC missing/expired | `gcloud auth application-default login` as the tier account, then re-save the per-tier file |
 | "Access denied (HTTP 403) to Terra workspace …" | your account isn't shared on the workspace | ask the workspace owner to grant you access |
 | `operating as` shows the **wrong** account | wrong `adc_credentials_file`, or logged in as the wrong account | point `adc_credentials_file` at the right account (or re-login) |
-| Azul token rejected / wrong account | `azul-login` was run as the wrong Google account | re-run `azul-login` signed in as your tier account |
+| Azul token rejected / wrong account | the token was copied while signed in to Swagger as the wrong Google account, or it expired | sign in to the Azul Swagger UI as your tier account, copy a fresh token, and upload it again |
 | `ade_qc` exits **2** with "Azul is (re)indexing…" (or an import "not found, or file was empty") | the ADE/Azul catalog is mid-(re)index → manifests are empty/incomplete | **wait** for the reindex to finish, then re-run — idempotency retries only the failures; check `GET …/health/progress`. See [qc_batch_runner.md → Azul reindexing](qc_batch_runner.md#azul-reindexing) |
 
 ## See also
