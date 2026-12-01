@@ -42,6 +42,7 @@ from anvil_release_qc.config import (
 )
 from anvil_release_qc.logging_setup import log_run_start, setup_simple_logging
 from anvil_release_qc.pipeline import run_ade_qc, run_tdr_qc
+from anvil_release_qc.workspace_limits import run_workspace_create_delete, limits_workspace_name
 from anvil_release_qc.release_table import (
     DEFAULT_SHEETS_SA_SECRET,
     DEFAULT_SPREADSHEET_ID,
@@ -224,6 +225,30 @@ def tdr_qc(
     if (
         result.get("qc_passed") is False
     ):  # absent on dry runs; only a real QC failure exits non-zero
+        raise typer.Exit(1)
+
+
+@app.command("workspace-create-delete")
+def workspace_create_delete_cmd(
+    index: int = typer.Option(..., "--index", min=1, help="1-based workspace number (Test_Workspace_<index>)."),
+    total: int = typer.Option(..., "--total", min=1, help="Total number of workspaces in this test (sets name padding)."),
+    result_file: Optional[Path] = typer.Option(None, "--result-file", help="Write the result as JSON here."),
+    tier: Optional[str] = TIER_OPT,
+    config: Optional[Path] = CONFIG_OPT,
+    billing_project: Optional[str] = "ops-integration-billing",
+) -> None:
+    """Create one empty Terra workspace (Test_Workspace_NN), delete it, and time both (POD-3437 limits test)."""
+    resolved = resolve_settings(config, tier, terra_billing_project=billing_project, require=("terra_billing_project",))
+    _logger = setup_simple_logging()
+    name = limits_workspace_name(index, total)
+    log_run_start(
+        _logger, version=__version__, command="workspace-create-delete", tier=resolved.name,
+        workspace=f"{resolved.terra_billing_project}/{name}",
+    )
+    creds = credentials_for_tier(resolved)
+    resolve_tier_identity(creds, resolved)
+    result = run_workspace_create_delete(tier=resolved, token_provider=lambda: bearer_token(creds), workspace_name=name, billing_project=billing_project, result_file=result_file)
+    if result.error:
         raise typer.Exit(1)
 
 
