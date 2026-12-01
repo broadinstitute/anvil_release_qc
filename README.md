@@ -76,25 +76,30 @@ locally: Terra's network perimeter blocks the Sheets API from workflow VMs. Deta
 The ADE workflow (`ade-qc`) calls Azul, which needs its own token (it rejects your normal Google
 credentials). Do this right before you launch `ade-qc` runs; `tdr-qc` doesn't need it.
 
+**Get the token** from the Azul Swagger UI:
+
+1. Go to <https://service.explore.anvilproject.org/swagger/index.html>.
+2. Click **Authorize** and sign in with your Broad account.
+3. Expand the first `GET` method, click **Try it out**, then **Execute**.
+4. In the **Curl** box, copy your token: the long value after `Authorization: Bearer` (without the
+   closing quote).
+
+**Upload it** to `gs://fc-secure-886bea29-8c4e-4568-920a-a8cfee18e659/azul_token/<username>.txt`, where
+`<username>` is your email before the `@` (e.g. `jdoe` for `jdoe@broadinstitute.org`). With the token
+still on your clipboard (macOS):
+
 ```bash
-anvil-release-qc azul-login --tier prod
+pbpaste | gcloud storage cp - gs://fc-secure-886bea29-8c4e-4568-920a-a8cfee18e659/azul_token/<username>.txt
 ```
 
-It opens the Azul Swagger UI and prompts you through it:
-
-1. Click **Authorize** and sign in with your Broad account.
-2. Expand any `GET` operation, click **Try it out**, then **Execute**.
-3. In the **Curl** box, copy the value after `Authorization: Bearer` and paste it at the prompt.
-
-The command checks the token and uploads it to
-`gs://fc-secure-886bea29-8c4e-4568-920a-a8cfee18e659/azul_token/<username>.txt`, where `<username>` is
-your Terra email before the `@`. Every `ade-qc` workflow you submit reads your token from there; you
-never paste it into Terra.
+Piping the clipboard keeps the token out of your shell history and off your disk. The file should hold
+just the token. Every `ade-qc` workflow you submit reads your token from there; you never paste it into
+Terra.
 
 The token lasts about **1 hour**. Each run uses it only in its first few minutes and refuses to start
 with less than 10 minutes left, so launch your `ade-qc` runs soon after uploading it. Without a token,
-`ade-qc` runs only on open-access datasets; with an expired one it stops with exit code 2. Rerun
-`azul-login` to refresh it.
+`ade-qc` runs only on open-access datasets; with an expired one it stops with exit code 2. To refresh it,
+repeat both steps.
 
 ## 3. Run the QC workflows in Terra
 
