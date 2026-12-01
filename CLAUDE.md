@@ -100,8 +100,8 @@ access is enforced by Terra/TDR/Azul permissions; the tool logs the Sam-resolved
   re-imported after publishing.
 
 Environment: Python **3.13.14** (pyenv; pinned in `.python-version`), local `.venv`, deps from
-`pyproject.toml` with pinned `requirements.txt` / `requirements-dev.txt` (pip-tools). See the README
-for developer setup, and [`docs/risk_register.md`](docs/risk_register.md) for tracked risks.
+`pyproject.toml` with pinned `requirements.txt` / `requirements-dev.txt` (pip-tools). See
+[`docs/development.md`](docs/development.md) for developer setup, and [`docs/risk_register.md`](docs/risk_register.md) for tracked risks.
 
 ## What this project does
 

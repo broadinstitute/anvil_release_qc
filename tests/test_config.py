@@ -78,7 +78,7 @@ tiers:
     terra_billing_project: my-dev-billing
     billing_google_project_id: terra-dev-1234
   prod:
-    qc_workspace_name: anvil-data-qc-shared
+    qc_workspace_name: anvil_release_qc
 """,
     )
     config = load_config(cfg_path)
@@ -96,7 +96,7 @@ tiers:
     # A tier listed without billing values falls back to the built-in default.
     prod = resolve_tier(config, "prod")
     assert prod.terra_billing_project == PROD_BILLING
-    assert prod.qc_workspace_name == "anvil-data-qc-shared"
+    assert prod.qc_workspace_name == "anvil_release_qc"
 
 
 def test_config_file_without_default_tier_still_means_dev(tmp_path):

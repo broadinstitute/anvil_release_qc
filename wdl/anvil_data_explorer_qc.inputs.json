@@ -1,6 +1,6 @@
 {
   "AnvilDataExplorerQc.allow_controlled_access": "${true}",
-  "AnvilDataExplorerQc.catalog": "${this.ade_catalog}",
+  "AnvilDataExplorerQc.catalog": "${this.catalog}",
   "AnvilDataExplorerQc.dry_run": "${false}",
   "AnvilDataExplorerQc.snapshot_id": "${this.snapshot_id}",
   "AnvilDataExplorerQc.tier": "prod"

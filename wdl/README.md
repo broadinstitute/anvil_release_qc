@@ -96,7 +96,7 @@ to run a different tag (e.g. a branch test image).
 
 Each workflow has **two** committed config sets (see [§3](#3-runtime-model-credentials--config)):
 - **`*.inputs.example.json`** — a safe, standalone illustration: literal placeholders, `allow_controlled_access: false`, womtool-validatable. Start here to learn the input shape.
-- **`*.inputs.json` + `*.outputs.json`** — the **actual production** Terra method-config (the configs in use in `anvil-developer-work/anvil-data-qc-shared`), abstracted via Workspace Data + data-table references so they carry **no secrets or bucket paths** and are portable to any workspace that defines the required Workspace Data keys and data-table columns.
+- **`*.inputs.json` + `*.outputs.json`** — the **actual production** Terra method-config (the configs in use in `anvil-developer-work/anvil_release_qc`), abstracted via Workspace Data + data-table references so they carry **no secrets or bucket paths** and are portable to any workspace that defines the required Workspace Data keys and data-table columns.
 
 ## 3. Runtime model (credentials & config)
 
@@ -125,7 +125,7 @@ Each workflow has **two** committed config sets (see [§3](#3-runtime-model-cred
 ### Production inputs (no Workspace Data needed)
 
 The production `*.inputs.json` need **no Workspace Data keys**. The `snapshot_id` and — for `ade-qc` —
-the `ade_catalog` come from the per-release **data table**; `tier` is a non-sensitive literal; the
+the `catalog` come from the per-release **data table**; `tier` is a non-sensitive literal; the
 billing inputs, `azul_token_bucket` and **`docker`** are left at their defaults — `docker` deliberately,
 so each release's WDL default is used without editing the method config
 (`tests/test_wdl_versions.py` enforces this). So the committed
@@ -143,7 +143,7 @@ aborts the run with exit code **2** (retryable).
 
 These files are Terra **method-config** exports, so values use Terra's serialization: attribute
 references and Boolean/numeric **expressions** appear as `"${…}"` strings — e.g.
-`"${this.snapshot_id}"`, `"${this.ade_catalog}"`, `"${true}"` —
+`"${this.snapshot_id}"`, `"${this.catalog}"`, `"${true}"` —
 while plain **String** literals (e.g. `tier`) stay unwrapped. (An empty `"${}"` is just an optional
 input left blank in the UI — strip those.) The `workspace.`/`this.` references resolve only inside Terra;
 they are **not** standalone Cromwell inputs, so use the `*.inputs.example.json` (literal values) for
@@ -220,11 +220,13 @@ outputs). Identify failures by the `<prefix>_qc_passed` column (and why, by `<pr
 
 ### One data table per release, shared by `ade-qc` and `tdr-qc`
 
-The shared QC workspace (`anvil-developer-work/anvil-data-qc-shared`) holds **one data table per AnVIL
-release** — e.g. `anvil15_qc` for anvil15 — so multiple releases' QC results live side by side. Each row
-is one snapshot; its **input columns** are `snapshot_id`, a human-readable snapshot name, and
-**`ade_catalog`** (the Azul catalog for that release, e.g. `anvil15`). `ade-qc` reads the catalog from the
-row (`this.ade_catalog`) rather than a hardcoded literal, so **one workflow config serves every release**.
+The QC workspace (`anvil-developer-work/anvil_release_qc`) holds **one data table per AnVIL release**
+— e.g. `anvil16_qc` for anvil16 — so multiple releases' QC results live side by side. The table is built
+from the release-tracking sheet by `load-release-table` ([`docs/release_table.md`](../docs/release_table.md)).
+Each row is one snapshot; its **input columns** are `snapshot_id`, `snapshot_name`, and **`catalog`**
+(the Azul catalog for that release, e.g. `anvil16`), plus the sheet's `first_release`, `public` and
+`schema_version`. `ade-qc` reads the catalog from the row (`this.catalog`) rather than a hardcoded
+literal, so **one workflow config serves every release**.
 
 The production `*.outputs.json` route **both** `ade-qc` and `tdr-qc` back to that same per-release table;
 the prefixed output names let them coexist without collision:
@@ -236,7 +238,7 @@ the prefixed output names let them coexist without collision:
 - Durations and data-volume counts are no longer columns (see above); they are in each row's report.
 
 Why one table per release:
-- the **inputs are shared** (`snapshot_id` + snapshot name + `ade_catalog`);
+- the **inputs are shared** (`snapshot_id` + `snapshot_name` + `catalog`);
 - it gives an **at-a-glance overview** of which datasets ran under which pipeline, and their results;
 - it supports **qualitative (PASS/FAIL) and quantitative (durations) comparison** between the two export
   routes, and the table **exports to TSV** for spreadsheet graphing/reporting.
