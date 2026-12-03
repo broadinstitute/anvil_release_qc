@@ -35,6 +35,7 @@ from anvil_release_qc.auth import bearer_token, credentials_for_tier, resolve_ti
 from anvil_release_qc.azul_auth import (
     MIN_TOKEN_SECONDS_FOR_RUN,
     AzulReindexingError,
+    AzulTokenError,
     assert_azul_not_reindexing,
     expected_client_id,
     azul_token_uri,
@@ -296,6 +297,67 @@ def _log_auth_verified(
     }
 
 
+def _azul_token_for_run(
+    setup: _RunSetup,
+    azul_token_bucket: Optional[str],
+    snapshot_id: str,
+    consent_code: Optional[str],
+    controlled: bool,
+) -> Optional[str]:
+    """The Azul token for this ade-qc run, or ``None`` to call Azul anonymously.
+
+    Azul rejects gcloud ADC tokens, so it needs its own interactive token (see ``azul-login``), stored
+    per user in GCS. Only controlled-access data needs it:
+
+    - **controlled-access**: the token must be present, valid, and not about to expire, or the run
+      stops (``SafetyError`` for a missing token, ``AzulTokenError`` otherwise; both exit 2) -- before
+      any signed URL is generated. Anonymous Azul cannot fetch controlled data.
+    - **open-access**: a usable token is used; a missing, unreadable, expired, or soon-to-expire one is
+      logged and Azul is called anonymously. An old token left in the bucket must not stop runs that
+      never needed it (a batch launched from one ``azul-login`` outlives the ~1 h token).
+    """
+    tier = setup.tier
+    try:
+        token_uri = azul_token_uri(setup.identity, azul_token_bucket)
+        azul_token = read_azul_token(setup.creds, token_uri)
+        if azul_token is None:
+            if controlled:
+                raise SafetyError(
+                    f"Snapshot {snapshot_id} is controlled-access (consentCode={consent_code!r}) but "
+                    f"no Azul token at {token_uri}; controlled-access data requires a token (run "
+                    "`anvil-release-qc azul-login`). Aborting before any signed URL is generated."
+                )
+            logger.info(
+                "No Azul token at %s; the snapshot is open-access, so calling Azul without a token.",
+                token_uri,
+            )
+            return None
+        info = validate_azul_token(
+            azul_token,
+            expected_azp=expected_client_id(tier),
+            min_remaining_seconds=MIN_TOKEN_SECONDS_FOR_RUN,
+        )
+    except AzulTokenError as exc:
+        if controlled:
+            logger.error("%s", exc)
+            raise
+        logger.warning(
+            "Azul token not usable (%s); the snapshot is open-access, so calling Azul without a token.",
+            exc,
+        )
+        return None
+    except SafetyError as exc:
+        logger.error("%s", exc)
+        raise
+    logger.info(
+        "Azul token OK (%s): account %s, azp matches, expires in %ss.",
+        token_uri,
+        info.get("email"),
+        info.get("expires_in"),
+    )
+    return azul_token
+
+
 def _create_import_and_qc(
     *,
     setup: _RunSetup,
@@ -426,8 +488,9 @@ def run_ade_qc(
 ) -> dict:
     """Run the ADE/Azul export/import flow for one TDR snapshot. Returns the created workspace + log path.
 
-    ``verify_auth`` is an auth/authorization preflight: it resolves the Terra user, validates the Azul
-    token, reads the snapshot, checks the consent gate, and verifies BigQuery access
+    ``verify_auth`` is an auth/authorization preflight: it resolves the Terra user, reads the snapshot,
+    checks the consent gate, checks the Azul token (required for controlled-access only; see
+    ``_azul_token_for_run``), and verifies BigQuery access
     (``check_bigquery_access``), then logs a confirmation and returns -- **before** any export, signed
     URL, workspace, or import. ``dry_run`` (weaker) stops after Azul returns the signed URL (steps 1-3)
     -- no workspace is created and no import is run.
@@ -448,30 +511,6 @@ def run_ade_qc(
     tier = setup.tier
     google_token = setup.google_token
 
-    # Azul token: read + validate up front (fail fast before any TDR/BigQuery work). Azul rejects
-    # gcloud ADC tokens, so it needs its own interactive access token (see `azul-login`), stored per
-    # user in GCS. With no token there, Azul is called anonymously -- open-access datasets only.
-    token_uri = azul_token_uri(setup.identity, azul_token_bucket)
-    azul_token = read_azul_token(setup.creds, token_uri)
-    if azul_token is None:
-        logger.info(
-            "No Azul token at %s; calling Azul without a token (open-access only). Run "
-            "`anvil-release-qc azul-login` for controlled-access datasets.",
-            token_uri,
-        )
-    else:
-        info = validate_azul_token(
-            azul_token,
-            expected_azp=expected_client_id(tier),
-            min_remaining_seconds=MIN_TOKEN_SECONDS_FOR_RUN,
-        )
-        logger.info(
-            "Azul token OK (%s): account %s, azp matches, expires in %ss.",
-            token_uri,
-            info.get("email"),
-            info.get("expires_in"),
-        )
-
     # 1. TDR: retrieve the snapshot (name + BigQuery access info).
     tdr = make_tdr(tier, google_token)
     snapshot = tdr.get_snapshot_info(snapshot_id, info_to_include=SNAPSHOT_INCLUDE).json()
@@ -491,20 +530,9 @@ def run_ade_qc(
         logger.error("%s", exc)
         raise
     # Label and enforce off the ACTUAL consentCode (not just the opt-in): an open-access snapshot is
-    # never mislabeled "controlled" when the flag is set, and a genuinely controlled snapshot with no
-    # Azul token fails fast here (anonymous Azul cannot fetch controlled data) instead of confusingly
-    # later at the manifest step.
-    if is_open_access(consent_code):
-        logger.info("Consent gate OK: snapshot is open-access (consentCode=%r).", consent_code)
-    elif azul_token is None:
-        exc = SafetyError(
-            f"Snapshot {snapshot_id} is controlled-access (consentCode={consent_code!r}) but no Azul "
-            f"token at {token_uri}; controlled-access data requires a token (run `anvil-release-qc "
-            "azul-login`). Aborting before any signed URL is generated."
-        )
-        logger.error("%s", exc)
-        raise exc
-    else:
+    # never mislabeled "controlled" when the flag is set.
+    controlled = not is_open_access(consent_code)
+    if controlled:
         logger.warning(
             "CONTROLLED-ACCESS run AUTHORIZED (allow_controlled_access=True): snapshot %s, "
             "consentCode=%r, tier %s. The PFB signed URL grants direct controlled-data access; "
@@ -513,13 +541,19 @@ def run_ade_qc(
             consent_code,
             tier.name,
         )
+    else:
+        logger.info("Consent gate OK: snapshot is open-access (consentCode=%r).", consent_code)
+
+    # Azul token: needed only for controlled-access data. Checked after the consent gate (so we know
+    # which kind of snapshot this is) and before any BigQuery work or signed URL.
+    azul_token = _azul_token_for_run(setup, azul_token_bucket, snapshot_id, consent_code, controlled)
 
     # BigQuery reachability preflight: confirm jobs can run in billing_google_project_id (a trivial
     # SELECT 1) so a wrong project fails cleanly here -- including under --verify-auth -- rather than as
     # a mid-run traceback. See check_bigquery_access.
     check_bigquery_access(setup.creds, tier.billing_google_project_id)
 
-    # Auth/authorization preflight: identity + Azul token + snapshot read + consent + BigQuery all
+    # Auth/authorization preflight: identity + snapshot read + consent + Azul token + BigQuery all
     # verified above. Stop here -- before any export/signed URL/workspace/import.
     if verify_auth:
         return _log_auth_verified(setup, "ade-qc", snapshot_id, name, consent_code)

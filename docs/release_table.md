@@ -38,6 +38,9 @@ batches for launching the QC workflows a batch at a time.
    To QC one batch in Terra, launch the workflow on entity type `anvil<N>_qc`, select a set row, and
    use the expression `this.anvil<N>_qcs` (one run per snapshot in the set).
 
+5. With **`--with-sizes`**, it also looks up each snapshot's size before uploading, so datasets too large
+   to import are visible before any QC run is launched. See [Snapshot sizes](#snapshot-sizes---with-sizes).
+
 Headers are matched ignoring case and any parenthetical note, so `Snapshot Name (duplicate, invalid
 name)` matches `Snapshot Name`. Values are copied as text, as they appear in the sheet.
 
@@ -54,6 +57,37 @@ It **fails without uploading anything** (exit 1) when:
 - a selected row has no `Snapshot UUID`, or two selected rows share one.
 
 `--set-batch-size` must be at least 1 (exit 2 otherwise).
+
+## Snapshot sizes (`--with-sizes`)
+
+`--with-sizes` adds four columns to every `anvil<N>_qc` row:
+
+| Column | Value |
+|---|---|
+| `total_table_count` | non-empty tables in the snapshot (not counting `datarepo_row_ids`) |
+| `total_row_count` | rows across those tables |
+| `largest_table_rows` | rows in the largest table the import carries (not `datarepo_row_ids` or `file_inventory`). Above **350,000**, the QC skips that table |
+| `size_note` | empty when the size was read; otherwise why not, e.g. `no access: TDR returned 403` |
+
+`total_table_count` and `total_row_count` are the same numbers each QC run logs in its `Data volume
+(TDR snapshot)` line, measured before launching instead of after. Sort on `total_row_count` to spot
+datasets likely to hit Terra's import ceiling (the ~13M-row dataset in
+[comparison.md](comparison.md#terra-data-table-import-ceiling-observed-2026-06) ran 11h42m and
+failed), and decide before launching whether to run them with `TdrQC`, on their own, or not at all.
+
+For each snapshot it reads the snapshot's BigQuery location from TDR, then counts tables and rows in
+BigQuery with two small queries that read no data values (`INFORMATION_SCHEMA` and `COUNT(*)`). Eight
+snapshots are measured at a time, so a release of a few hundred takes a few minutes.
+
+A snapshot whose size can't be read **does not stop the load**: its three count columns get `NA` and
+`size_note` says why. Access is checked as **you**, so a controlled-access snapshot you aren't approved
+for shows `NA` even though the QC workflows may still be able to read it. Every row gets a value in all
+four columns on each load, so reloading replaces older sizes.
+
+It runs BigQuery jobs in `--billing-google-project-id` (default in prod: `terra-ec38e08d`, the same
+project the QC runs use), so you need BigQuery job access there. That is checked first: if jobs can't
+run there, the command stops (exit 2) before measuring anything. Without `--with-sizes`, the command
+needs no BigQuery access and is as fast as before.
 
 ## Access
 
@@ -81,16 +115,19 @@ normal `gcloud auth application-default login` is enough (it covers the secret a
 anvil-release-qc load-release-table --release 16 --dry-run   # read the sheet, log the row count only
 anvil-release-qc load-release-table --release 16             # upload anvil16_qc and anvil16_qc_set
 anvil-release-qc load-release-table --release 16 --set-batch-size 100   # sets of 100 instead of 150
+anvil-release-qc load-release-table --release 16 --with-sizes            # also write each snapshot's size
 ```
 
 Options: `--sheet <id or URL>`, `--worksheet <tab>`, `--sheets-sa-secret <secret version>`,
 `--billing-project <namespace>`, `--workspace-name <name>`, `--set-batch-size <n>` (default 150),
+`--with-sizes`, `--billing-google-project-id <id>` (for `--with-sizes`; default in prod `terra-ec38e08d`),
 `--tier` (default prod).
 
 Output is INFO-level console logging (`INFO: <time> : <message>`): who you are running as, the service
 account reading the sheet, how many snapshots are marked for the release, how many sets they make, and
-the upload results. It
-writes no log file and does not log individual rows or the upload request.
+the upload results. With `--with-sizes` it also logs a warning for each snapshot it couldn't measure,
+and a summary: how many were measured, the largest `total_row_count`, and how many snapshots have a
+table over 350,000 rows. It writes no log file and does not log individual rows or the upload request.
 
 ## Why there is no WDL
 

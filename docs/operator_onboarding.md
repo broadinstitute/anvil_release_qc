@@ -84,6 +84,7 @@ fails fast telling you exactly what's missing. This is the quickest way to shake
 | `operating as` shows the **wrong** account | wrong `adc_credentials_file`, or logged in as the wrong account | point `adc_credentials_file` at the right account (or re-login) |
 | Azul token rejected / wrong account | `azul-login` was run as the wrong Google account | re-run `azul-login` signed in as your tier account |
 | `ade_qc` exits **2** with "Azul is (re)indexing…" (or an import "not found, or file was empty") | the ADE/Azul catalog is mid-(re)index → manifests are empty/incomplete | **wait** for the reindex to finish, then re-run — idempotency retries only the failures; check `GET …/health/progress`. See [qc_batch_runner.md → Azul reindexing](qc_batch_runner.md#azul-reindexing) |
+| `…_qc_exit_code` is **3**; the report says `Overall QC — DID NOT FINISH` | the export or import failed or timed out, or a service call errored, so the QC never ran | read the error on that report line (the detailed log has the traceback). An import that timed out after 2 h is usually a dataset past Terra's import ceiling (see [comparison.md](comparison.md#terra-data-table-import-ceiling-observed-2026-06)); otherwise rerun |
 
 ## See also
 

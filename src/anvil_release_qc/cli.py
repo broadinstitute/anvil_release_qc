@@ -6,7 +6,7 @@ anvil-release-qc tdr-qc --snapshot-id <id> [--tier dev|prod] [--dry-run] [--veri
 anvil-release-qc azul-login [--tier dev|prod] [--azul-token-bucket <b>] [--from-curl] [--no-open]
 anvil-release-qc load-release-table --release <N> [--sheet <id|url>] [--worksheet <tab>] \
     [--billing-project <ns>] [--workspace-name <name>] [--sheets-sa-secret <secret>] \
-    [--set-batch-size <n>] [--dry-run]
+    [--set-batch-size <n>] [--with-sizes [--billing-google-project-id <id>]] [--dry-run]
 
 Every command also takes [--billing-project <p>] [--billing-google-project-id <id>] (prod defaults:
 anvil-developer-work / terra-ec38e08d) and an optional local [--config path] (see config.py).
@@ -14,10 +14,12 @@ anvil-developer-work / terra-ec38e08d) and an optional local [--config path] (se
 
 from __future__ import annotations
 
+import logging
 import sys
+import traceback
 import webbrowser
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import typer
 
@@ -33,15 +35,17 @@ from anvil_release_qc.azul_auth import (
     validate_azul_token,
     write_azul_token,
 )
-from anvil_release_qc.bigquery import BigQueryAccessError
-from anvil_release_qc.clients.toolkit import make_terra_workspace
+from google.cloud import bigquery
+
+from anvil_release_qc.bigquery import BigQueryAccessError, check_bigquery_access
+from anvil_release_qc.clients.toolkit import make_tdr, make_terra_workspace
 from anvil_release_qc.config import (
     DEFAULT_BILLING,
     DEFAULT_CONFIG_PATH,
     DEFAULT_TIER,
     resolve_settings,
 )
-from anvil_release_qc.logging_setup import log_run_start, setup_simple_logging
+from anvil_release_qc.logging_setup import LOGGER_NAME, log_run_start, setup_simple_logging
 from anvil_release_qc.pipeline import run_ade_qc, run_tdr_qc
 from anvil_release_qc.release_table import (
     DEFAULT_SET_BATCH_SIZE,
@@ -52,7 +56,9 @@ from anvil_release_qc.release_table import (
     DEFAULT_WORKSPACE_NAMESPACE,
     ReleaseSheetError,
     load_release_table,
+    measure_snapshot_size,
 )
+from anvil_release_qc.redaction import redact_text
 from anvil_release_qc.safety import SafetyError
 
 app = typer.Typer(
@@ -94,6 +100,54 @@ BILLING_GOOGLE_PROJECT_OPT = typer.Option(
     help="Google Cloud project id that BigQuery jobs run in / are billed to. "
     f"Default (prod): {_PROD['billing_google_project_id']}.",
 )
+
+
+# ade-qc / tdr-qc exit codes, also the WDLs' <prefix>_qc_exit_code data-table column. Each non-zero code
+# means one thing, so a row's code says whether the data was found wrong (1), the run was stopped before
+# it got going (2), or the run started but never reached a verdict (3).
+EXIT_QC_PASSED = 0
+EXIT_QC_FAILED = 1  # the QC ran and found a difference (the verdict is in the report)
+EXIT_NOT_RUN = 2  # stopped by a safety gate or preflight check; retryable once the cause is fixed
+EXIT_DID_NOT_FINISH = 3  # export/import failed or timed out, or an unexpected error; no QC verdict
+
+
+def _report_no_verdict(exit_code: int, outcome: str, exc: BaseException) -> None:
+    """Log a QC-report block saying why there is no verdict.
+
+    Same two-line shape as the real report (``QC report:`` then ``Overall QC — ...``), so the WDL's
+    report extraction picks it up and the ``qc_report`` column explains the failure instead of being
+    empty. Secrets are redacted (an exception message can quote a request or a signed URL).
+    """
+    logging.getLogger(LOGGER_NAME).error(
+        "QC report:\nOverall QC — %s (exit %d): %s",
+        outcome,
+        exit_code,
+        redact_text(f"{type(exc).__name__}: {exc}"),
+    )
+
+
+def _run_qc_command(
+    run: Callable[..., dict], not_run_errors: tuple[type[Exception], ...], **kwargs
+) -> None:
+    """Run one QC flow and exit with the code that describes its outcome (see ``EXIT_*`` above)."""
+    try:
+        result = run(**kwargs)
+    except not_run_errors as exc:
+        # Safety gate, preflight, or token problem -- "cannot run now", not a QC verdict. No traceback.
+        _report_no_verdict(EXIT_NOT_RUN, "NOT RUN", exc)
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(EXIT_NOT_RUN) from exc
+    except Exception as exc:
+        # The run started but never reached a verdict: the export or import failed or timed out, or a
+        # service call errored. Keep the (redacted) traceback in the detailed log for triage.
+        logging.getLogger(LOGGER_NAME).error(
+            "%s", redact_text("".join(traceback.format_exception(exc)).rstrip())
+        )
+        _report_no_verdict(EXIT_DID_NOT_FINISH, "DID NOT FINISH", exc)
+        typer.secho(redact_text(f"{type(exc).__name__}: {exc}"), fg=typer.colors.RED, err=True)
+        raise typer.Exit(EXIT_DID_NOT_FINISH) from exc
+    if result.get("qc_passed") is False:  # absent on dry runs / --verify-auth
+        raise typer.Exit(EXIT_QC_FAILED)
 
 
 @app.callback()
@@ -139,32 +193,29 @@ def ade_qc(
         "access, then exit (no export, no signed URL). A quick check before committing to a run.",
     ),
 ) -> None:
-    """Run the ADE/Azul export/import + QC flow for one TDR snapshot."""
-    try:
-        result = run_ade_qc(
-            snapshot_id=snapshot_id,
-            tier_name=tier,
-            config_path=config,
-            dry_run=dry_run,
-            catalog=catalog,
-            allow_controlled_access=allow_controlled_access,
-            keep_workspace=keep_workspace,
-            azul_token_bucket=azul_token_bucket,
-            verify_auth=verify_auth,
-            terra_billing_project=billing_project,
-            billing_google_project_id=billing_google_project_id,
-        )
-    except (SafetyError, BigQueryAccessError, AzulReindexingError, AzulTokenError) as exc:
+    """Run the ADE/Azul export/import + QC flow for one TDR snapshot.
+
+    Exit codes: 0 QC passed, 1 QC failed, 2 stopped before running (safety gate, preflight, Azul
+    reindex, unusable Azul token), 3 started but did not finish (export/import failed or timed out).
+    """
+    _run_qc_command(
+        run_ade_qc,
         # Safety gate (consent / signed-URL hand-off), BigQuery preflight, Azul-reindexing preflight, or
-        # an unreadable/unusable Azul token -- see safety.py / bigquery.check_bigquery_access /
-        # azul_auth.assert_azul_not_reindexing / azul_auth.read_azul_token + validate_azul_token.
-        # All are "cannot run now" aborts (exit 2, retryable), not a QC verdict. Clean message, no traceback.
-        typer.secho(str(exc), fg=typer.colors.RED, err=True)
-        raise typer.Exit(2) from exc
-    if (
-        result.get("qc_passed") is False
-    ):  # absent on dry runs; only a real QC failure exits non-zero
-        raise typer.Exit(1)
+        # an unusable Azul token on a controlled-access snapshot -- see safety.py /
+        # bigquery.check_bigquery_access / azul_auth.
+        (SafetyError, BigQueryAccessError, AzulReindexingError, AzulTokenError),
+        snapshot_id=snapshot_id,
+        tier_name=tier,
+        config_path=config,
+        dry_run=dry_run,
+        catalog=catalog,
+        allow_controlled_access=allow_controlled_access,
+        keep_workspace=keep_workspace,
+        azul_token_bucket=azul_token_bucket,
+        verify_auth=verify_auth,
+        terra_billing_project=billing_project,
+        billing_google_project_id=billing_google_project_id,
+    )
 
 
 @app.command("tdr-qc")
@@ -205,28 +256,25 @@ def tdr_qc(
     Workspace, and verifies it (AW vs snapshot + auth-domain) -- for very large datasets that fail to
     export via ADE/Azul. Open-access by default; controlled-access via --allow-controlled-access (no
     Azul token needed -- your own Terra credentials must grant access to the controlled data).
+
+    Exit codes: 0 QC passed, 1 QC failed, 2 stopped before running (safety gate, preflight), 3 started
+    but did not finish (export/import failed or timed out).
     """
-    try:
-        result = run_tdr_qc(
-            snapshot_id=snapshot_id,
-            tier_name=tier,
-            config_path=config,
-            dry_run=dry_run,
-            allow_controlled_access=allow_controlled_access,
-            keep_workspace=keep_workspace,
-            verify_auth=verify_auth,
-            terra_billing_project=billing_project,
-            billing_google_project_id=billing_google_project_id,
-        )
-    except (SafetyError, BigQueryAccessError) as exc:
-        # Safety gate (consent / signed-URL hand-off) or BigQuery preflight failure -- see safety.py /
-        # bigquery.check_bigquery_access. Clean message, no traceback.
-        typer.secho(str(exc), fg=typer.colors.RED, err=True)
-        raise typer.Exit(2) from exc
-    if (
-        result.get("qc_passed") is False
-    ):  # absent on dry runs; only a real QC failure exits non-zero
-        raise typer.Exit(1)
+    _run_qc_command(
+        run_tdr_qc,
+        # Safety gate (consent / signed-URL hand-off) or BigQuery preflight -- see safety.py /
+        # bigquery.check_bigquery_access.
+        (SafetyError, BigQueryAccessError),
+        snapshot_id=snapshot_id,
+        tier_name=tier,
+        config_path=config,
+        dry_run=dry_run,
+        allow_controlled_access=allow_controlled_access,
+        keep_workspace=keep_workspace,
+        verify_auth=verify_auth,
+        terra_billing_project=billing_project,
+        billing_google_project_id=billing_google_project_id,
+    )
 
 
 @app.command("azul-login")
@@ -330,6 +378,14 @@ def load_release_table_cmd(
         help="Snapshots per row of the anvil<N>_qc_set table (the release's rows, in sheet order, "
         "split into sets of at most this many).",
     ),
+    with_sizes: bool = typer.Option(
+        False,
+        "--with-sizes",
+        help="Also look up each snapshot's size in TDR + BigQuery and write it to the table "
+        "(total_table_count, total_row_count, largest_table_rows, size_note). A snapshot you can't "
+        "read gets NA and the reason in size_note. Runs BigQuery jobs in --billing-google-project-id.",
+    ),
+    billing_google_project_id: Optional[str] = BILLING_GOOGLE_PROJECT_OPT,
     tier: Optional[str] = TIER_OPT,
     config: Optional[Path] = CONFIG_OPT,
     dry_run: bool = typer.Option(
@@ -342,9 +398,15 @@ def load_release_table_cmd(
     (id column anvil<N>_qc_id = the snapshot id; plus catalog = anvil<N>, first_release, public,
     schema_version, snapshot_id, snapshot_name), then upserts table anvil<N>_qc_set: those rows in
     sets of at most --set-batch-size (default 150), anvil<N>_qc_set_1, _2, ... Existing rows are
-    updated, never deleted.
+    updated, never deleted. With --with-sizes each row also gets the snapshot's size (or NA).
     """
-    resolved = resolve_settings(config, tier, require=())  # billing is unused here
+    # Billing is unused unless --with-sizes, which runs BigQuery jobs in billing_google_project_id.
+    resolved = resolve_settings(
+        config,
+        tier,
+        billing_google_project_id=billing_google_project_id,
+        require=("billing_google_project_id",) if with_sizes else (),
+    )
     _logger = setup_simple_logging()
     log_run_start(
         _logger,
@@ -355,10 +417,24 @@ def load_release_table_cmd(
         worksheet=worksheet,
         workspace=f"{billing_project}/{workspace_name}",
         set_batch_size=set_batch_size,
+        with_sizes=with_sizes,
         dry_run=dry_run,
     )
     creds = credentials_for_tier(resolved)
     resolve_tier_identity(creds, resolved)
+    measure_size = None
+    if with_sizes:
+        try:  # fail fast on a wrong billing project, rather than NA for every snapshot
+            check_bigquery_access(creds, resolved.billing_google_project_id)
+        except BigQueryAccessError as exc:
+            _logger.error("%s", exc)
+            raise typer.Exit(2) from exc
+        tdr = make_tdr(resolved, lambda: bearer_token(creds))
+        bq_client = bigquery.Client(project=resolved.billing_google_project_id, credentials=creds)
+
+        def measure_size(snapshot_id: str):
+            return measure_snapshot_size(tdr, bq_client, snapshot_id)
+
     workspace = None
     if not dry_run:
         workspace = make_terra_workspace(
@@ -374,6 +450,7 @@ def load_release_table_cmd(
             sheets_sa_secret=sheets_sa_secret,
             secret_credentials=creds,
             set_batch_size=set_batch_size,
+            measure_size=measure_size,
         )
     except ReleaseSheetError as exc:
         _logger.error("%s", exc)

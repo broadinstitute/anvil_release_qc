@@ -54,7 +54,14 @@ def compare_inventories(
         c = cand.get(name)
         in_ref, in_cand = r is not None, c is not None
         row_ok = bool(in_ref and in_cand and r.row_count == c.row_count)
-        column_ok = bool(in_ref and in_cand and c.total_columns >= r.nonempty_columns)
+        # nonempty_columns is None only if the source skipped measuring a table the engine compares
+        # (a source/profile mismatch) -- fail the column check rather than pass it unmeasured.
+        column_ok = bool(
+            in_ref
+            and in_cand
+            and r.nonempty_columns is not None
+            and c.total_columns >= r.nonempty_columns
+        )
         tables.append(
             TableComparison(
                 name=name,
