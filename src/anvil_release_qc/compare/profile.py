@@ -60,3 +60,12 @@ class ComparisonProfile:
     def ignore_tables(self) -> frozenset[str]:
         """All excluded table names, regardless of provenance -- used by the engine's set logic."""
         return self.tdr_system_tables | self.import_added_aw_tables | self.not_imported_tables
+
+    def compares_reference_table(self, table: str, row_count: int) -> bool:
+        """Whether a TDR table with this many rows is compared (needs its columns measured).
+
+        False for excluded tables, empty tables (Terra drops them on import), and tables over the
+        import limit -- the same rules the engine applies, so the BigQuery source can skip the costly
+        per-column scan of every table the comparison would discard anyway.
+        """
+        return table not in self.ignore_tables and 0 < row_count <= self.max_importable_table_rows

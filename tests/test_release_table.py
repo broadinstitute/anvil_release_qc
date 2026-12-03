@@ -3,13 +3,19 @@
 import logging
 
 import pytest
+import requests
+from google.api_core import exceptions as gexc
 from typer.testing import CliRunner
 
 from anvil_release_qc import cli
+from anvil_release_qc.bigquery import BigQueryAccessError
 from anvil_release_qc.release_table import (
+    NOT_AVAILABLE,
     ReleaseSheetError,
+    SnapshotSize,
     build_release_table,
     load_release_table,
+    measure_snapshot_size,
     spreadsheet_id,
 )
 
@@ -261,6 +267,7 @@ def test_cli_dry_run_defaults(monkeypatch, no_log_setup):
         "sheets_sa_secret": "projects/ops-team-metrics/secrets/sheets_sa/versions/latest",
         "secret_credentials": "CREDS",
         "set_batch_size": 150,
+        "measure_size": None,  # sizes are opt-in (--with-sizes)
     }
 
 
@@ -342,3 +349,161 @@ def test_empty_secret_reads_with_adc(monkeypatch):
     monkeypatch.setattr(release_table, "read_worksheet_values", fake_read)
     load_release_table(16, dry_run=True, sheets_sa_secret="")
     assert seen["sa_info"] is None
+
+
+# --- --with-sizes: snapshot size per row, NA when it can't be read ---
+
+
+def _http_error(status):
+    resp = requests.Response()
+    resp.status_code = status
+    return requests.exceptions.HTTPError(f"{status} Client Error", response=resp)
+
+
+def test_sizes_are_added_and_failures_become_na():
+    sizes = {"uuid-a": SnapshotSize(5, 1_200, 900)}
+    errors = {"uuid-b": _http_error(403)}
+
+    def measure(snapshot_id):
+        if snapshot_id in errors:
+            raise errors[snapshot_id]
+        return sizes[snapshot_id]
+
+    ws = _FakeWorkspace()
+    table = load_release_table(16, workspace=ws, values=SHEET, measure_size=measure)
+    rows = {row["snapshot_id"]: row for row in ws.uploads[0][0]["anvil16_qc"]["row_data"]}
+    assert {
+        k: rows["uuid-a"][k]
+        for k in ("total_table_count", "total_row_count", "largest_table_rows", "size_note")
+    } == {
+        "total_table_count": 5,
+        "total_row_count": 1_200,
+        "largest_table_rows": 900,
+        "size_note": "",
+    }
+    assert {
+        k: rows["uuid-b"][k]
+        for k in ("total_table_count", "total_row_count", "largest_table_rows", "size_note")
+    } == {
+        "total_table_count": NOT_AVAILABLE,
+        "total_row_count": NOT_AVAILABLE,
+        "largest_table_rows": NOT_AVAILABLE,
+        "size_note": "no access: TDR returned 403",
+    }
+    assert len(table.rows) == 2  # a failed size never drops a row or stops the load
+
+
+def test_size_failures_are_summarized_by_reason(caplog):
+    def measure(snapshot_id):
+        raise _http_error(403)
+
+    with caplog.at_level(logging.WARNING, logger="anvil_release_qc"):
+        load_release_table(16, values=SHEET, dry_run=True, measure_size=measure)
+    assert "NA reasons: 2 x no access: TDR returned 403" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("exc", "note"),
+    [
+        (_http_error(401), "no access: TDR returned 401"),
+        (_http_error(404), "not found in TDR (404)"),
+        (_http_error(500), "TDR error 500"),
+        (gexc.Forbidden("denied"), "no access: BigQuery returned 403"),
+        (gexc.NotFound("gone"), "BigQuery dataset not found (404)"),
+        (
+            ValueError("no BigQuery access information"),
+            "error: ValueError: no BigQuery access information",
+        ),
+    ],
+)
+def test_size_notes(exc, note):
+    def measure(snapshot_id):
+        raise exc
+
+    table = load_release_table(16, values=SHEET, dry_run=True, measure_size=measure)
+    assert {row["size_note"] for row in table.rows} == {note}
+
+
+class _Snapshot:
+    def json(self):
+        return {"accessInformation": {"bigQuery": {"projectId": "proj", "datasetName": "ds"}}}
+
+
+class _Tdr:
+    def get_snapshot_info(self, snapshot_id, info_to_include=None):
+        assert info_to_include == ["ACCESS_INFORMATION"]
+        return _Snapshot()
+
+
+class _Row:
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+
+class _Job:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def result(self):
+        return self._rows
+
+
+class _BqClient:
+    def __init__(self, tables):
+        self.tables = tables  # {table: (n_cols, n_rows)}
+
+    def query(self, sql):
+        if "INFORMATION_SCHEMA" in sql:
+            return _Job([_Row(table_name=t, n_cols=c) for t, (c, _) in self.tables.items()])
+        assert "datarepo_row_ids" not in sql  # system table is never counted
+        return _Job([_Row(t=t, n=n) for t, (_, n) in self.tables.items() if t in sql])
+
+
+def test_measure_snapshot_size_matches_the_runs_data_volume():
+    client = _BqClient(
+        {
+            "anvil_donor": (10, 4_000),
+            "submitter_labs": (40, 600_000),  # over the 350k import limit
+            "file_inventory": (12, 900_000),  # never imported: not the "largest table"
+            "datarepo_row_ids": (1, 9_999_999),  # system table: excluded
+            "empty_table": (6, 0),  # empty: not counted
+        }
+    )
+    size = measure_snapshot_size(_Tdr(), client, "uuid-a")
+    assert size == SnapshotSize(
+        total_table_count=3, total_row_count=1_504_000, largest_table_rows=600_000
+    )
+
+
+def test_cli_with_sizes_builds_a_measure(monkeypatch, no_log_setup):
+    seen = {}
+    monkeypatch.setattr(cli, "load_release_table", lambda release, **kw: seen.update(kw))
+    monkeypatch.setattr(
+        cli, "check_bigquery_access", lambda creds, project: seen.update(bq=project)
+    )
+    monkeypatch.setattr(cli, "make_tdr", lambda tier, token: "TDR")
+    monkeypatch.setattr(cli.bigquery, "Client", lambda project, credentials: "BQ")
+    monkeypatch.setattr(
+        cli,
+        "measure_snapshot_size",
+        lambda tdr, bq, sid: SnapshotSize(1, 2, 2) if (tdr, bq) == ("TDR", "BQ") else None,
+    )
+    result = CliRunner().invoke(
+        cli.app, ["load-release-table", "-r", "16", "--dry-run", "--with-sizes"]
+    )
+    assert result.exit_code == 0, result.output
+    assert seen["bq"] == "terra-ec38e08d"  # prod default billing project
+    assert seen["measure_size"]("uuid-a") == SnapshotSize(1, 2, 2)
+
+
+def test_cli_with_sizes_fails_fast_on_bigquery_access(monkeypatch, no_log_setup):
+    monkeypatch.setattr(cli, "load_release_table", lambda release, **kw: None)
+
+    def no_access(creds, project):
+        raise BigQueryAccessError("cannot run jobs in terra-ec38e08d")
+
+    monkeypatch.setattr(cli, "check_bigquery_access", no_access)
+    result = CliRunner().invoke(
+        cli.app, ["load-release-table", "-r", "16", "--dry-run", "--with-sizes"]
+    )
+    assert result.exit_code == 2

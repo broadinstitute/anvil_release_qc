@@ -7,7 +7,9 @@ release). A ``1`` in ``anvil<N>`` (matched ignoring case) means the snapshot is 
 For release N this reads every row marked ``1`` in ``anvil<N>`` and upserts it into the table
 ``anvil<N>_qc`` of the given workspace (default ``anvil-developer-work/anvil_release_qc``), keyed by
 ``anvil<N>_qc_id`` = the snapshot id -- the table the QC workflows and ``qc-batch-runner`` run against.
-It then upserts the set table ``anvil<N>_qc_set``: those rows split, in sheet order, into sets of at most
+With ``with_sizes``, each row also gets the snapshot's size (``SIZE_COLUMNS``), read from TDR + BigQuery,
+or ``NA`` plus the reason when it can't be read (e.g. no access) -- so oversized datasets are visible
+before any QC run is launched. It then upserts the set table ``anvil<N>_qc_set``: those rows split, in sheet order, into sets of at most
 ``DEFAULT_SET_BATCH_SIZE`` (150) snapshots, ``anvil<N>_qc_set_1``, ``anvil<N>_qc_set_2``, ... -- so a
 release can be launched in Terra one batch at a time (entity type ``anvil<N>_qc_set``).
 Reading the sheet uses pyops ``GoogleSheets`` as the ops team's Sheets service account (key read from
@@ -20,8 +22,22 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Optional
+from typing import Callable, Optional
+
+import requests
+from google.api_core import exceptions as gexc
+
+from anvil_release_qc.bigquery import snapshot_table_sizes
+from anvil_release_qc.clients.tdr import snapshot_bigquery_access
+from anvil_release_qc.compare.profile import (
+    MAX_IMPORTABLE_TABLE_ROWS,
+    NOT_IMPORTED_TABLES,
+    TDR_SYSTEM_TABLES,
+)
+from anvil_release_qc.redaction import redact_text
 
 logger = logging.getLogger("anvil_release_qc")
 
@@ -48,6 +64,118 @@ SHEET_COLUMNS = {
     "public": "Public",
     "schema_version": "Schema Version",
 }
+
+
+# Snapshot-size columns written with --with-sizes (one value per anvil<N>_qc row). The counts match the
+# "Data volume (TDR snapshot)" line each QC run logs: non-system, non-empty tables.
+SIZE_COLUMNS = ("total_table_count", "total_row_count", "largest_table_rows", "size_note")
+#: Written to the count columns when a snapshot's size can't be read; ``size_note`` gives the reason.
+NOT_AVAILABLE = "NA"
+#: Snapshots measured at once (each is one TDR call plus two small BigQuery queries).
+SIZE_WORKERS = 8
+
+
+@dataclass(frozen=True)
+class SnapshotSize:
+    """A snapshot's size, from BigQuery structural metadata (no column values scanned).
+
+    ``total_table_count`` / ``total_row_count`` cover the non-system, non-empty tables (as in each QC
+    run's data-volume line). ``largest_table_rows`` is the largest table the import would carry (not
+    ``datarepo_row_ids`` or ``file_inventory``): above ``MAX_IMPORTABLE_TABLE_ROWS`` the QC skips it.
+    """
+
+    total_table_count: int
+    total_row_count: int
+    largest_table_rows: int
+
+
+def measure_snapshot_size(tdr, bq_client, snapshot_id: str) -> SnapshotSize:
+    """Look up the snapshot's BigQuery dataset in TDR and count its tables and rows."""
+    snapshot = tdr.get_snapshot_info(snapshot_id, info_to_include=["ACCESS_INFORMATION"]).json()
+    bq_project, bq_dataset = snapshot_bigquery_access(snapshot)
+    sizes = snapshot_table_sizes(bq_client, bq_project, bq_dataset, ignore_tables=TDR_SYSTEM_TABLES)
+    rows = {table: n_rows for table, (_, n_rows) in sizes.items() if n_rows > 0}
+    imported = [n for table, n in rows.items() if table not in NOT_IMPORTED_TABLES]
+    return SnapshotSize(
+        total_table_count=len(rows),
+        total_row_count=sum(rows.values()),
+        largest_table_rows=max(imported, default=0),
+    )
+
+
+def describe_size_error(exc: BaseException) -> str:
+    """A short ``size_note`` for a snapshot whose size couldn't be read."""
+    if isinstance(exc, requests.exceptions.HTTPError):
+        status = getattr(exc.response, "status_code", None)
+        if status in (401, 403):
+            return f"no access: TDR returned {status}"
+        if status == 404:
+            return "not found in TDR (404)"
+        return f"TDR error {status}"
+    if isinstance(exc, gexc.Forbidden):
+        return "no access: BigQuery returned 403"
+    if isinstance(exc, gexc.NotFound):
+        return "BigQuery dataset not found (404)"
+    return redact_text(f"error: {type(exc).__name__}: {exc}")[:200]
+
+
+def add_snapshot_sizes(
+    table: "ReleaseTable",
+    measure: Callable[[str], SnapshotSize],
+    *,
+    workers: int = SIZE_WORKERS,
+) -> int:
+    """Fill ``SIZE_COLUMNS`` on every row of ``table`` with ``measure(snapshot_id)``. Returns how many
+    snapshots could not be measured.
+
+    A failure never stops the load: that row gets ``NA`` in the count columns and the reason in
+    ``size_note``. Every row gets a value in every size column, so a reload overwrites an older value
+    (the upsert never clears a column it isn't given).
+    """
+
+    def one(row: dict) -> Optional[str]:
+        try:
+            size = measure(row["snapshot_id"])
+        except Exception as exc:  # any failure -> NA for this snapshot, keep going
+            note = describe_size_error(exc)
+            row.update(
+                total_table_count=NOT_AVAILABLE,
+                total_row_count=NOT_AVAILABLE,
+                largest_table_rows=NOT_AVAILABLE,
+                size_note=note,
+            )
+            logger.warning("Size of %s (%s): %s", row["snapshot_id"], row["snapshot_name"], note)
+            return note
+        row.update(
+            total_table_count=size.total_table_count,
+            total_row_count=size.total_row_count,
+            largest_table_rows=size.largest_table_rows,
+            size_note="",
+        )
+        return None
+
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        notes = list(pool.map(one, table.rows))
+    failed = sum(1 for note in notes if note is not None)
+    measured = [row for row in table.rows if row["size_note"] == ""]
+    largest = max((row["total_row_count"] for row in measured), default=None)
+    logger.info(
+        "Sizes: %d of %d snapshot(s) measured, %d NA. Largest total_row_count: %s. %d snapshot(s) "
+        "have a table over %s rows (the QC skips those tables).",
+        len(measured),
+        len(table.rows),
+        failed,
+        f"{largest:,}" if largest is not None else "n/a",
+        sum(1 for row in measured if row["largest_table_rows"] > MAX_IMPORTABLE_TABLE_ROWS),
+        f"{MAX_IMPORTABLE_TABLE_ROWS:,}",
+    )
+    if failed:
+        reasons = Counter(note for note in notes if note is not None)
+        logger.warning(
+            "NA reasons: %s",
+            "; ".join(f"{count} x {note}" for note, count in reasons.most_common()),
+        )
+    return failed
 
 
 class ReleaseSheetError(ValueError):
@@ -234,11 +362,13 @@ def load_release_table(
     secret_credentials=None,
     values: Optional[list[list[str]]] = None,
     set_batch_size: int = DEFAULT_SET_BATCH_SIZE,
+    measure_size: Optional[Callable[[str], SnapshotSize]] = None,
 ) -> ReleaseTable:
     """Read release ``release`` from the sheet and (unless ``dry_run``) upsert it into ``workspace``
     (a pyops ``TerraWorkspace``): table ``anvil<N>_qc``, then its sets of at most ``set_batch_size``
     snapshots in ``anvil<N>_qc_set``. The sheet is read as the service account whose key is in
     ``sheets_sa_secret`` (accessed with ``secret_credentials``), or as the ambient ADC when it is empty.
+    ``measure_size`` (``--with-sizes``) adds each snapshot's size to its row (see ``add_snapshot_sizes``).
     ``values`` skips the sheet read (tests)."""
     if set_batch_size < 1:
         raise ValueError(f"Set batch size must be a positive integer, got {set_batch_size}.")
@@ -252,6 +382,9 @@ def load_release_table(
         values = read_worksheet_values(sheet, worksheet, sa_info)
     table = build_release_table(values, release)
     logger.info("Release %d: %d snapshot(s) marked in anvil%d.", release, len(table.rows), release)
+    if measure_size is not None:
+        logger.info("Measuring %d snapshot(s) in TDR + BigQuery...", len(table.rows))
+        add_snapshot_sizes(table, measure_size)
     set_payload = table.set_upsert_payload(set_batch_size)
     set_count = len(set_payload[table.set_table_name]["row_data"])
     logger.info(

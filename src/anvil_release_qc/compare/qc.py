@@ -54,7 +54,7 @@ def run_qc_comparison(
     profile = profile or ComparisonProfile()
 
     bq = bigquery.Client(project=tier.billing_google_project_id, credentials=creds)
-    reference = BigQuerySnapshotSource(bq, bq_project, bq_dataset)
+    reference = BigQuerySnapshotSource(bq, bq_project, bq_dataset, profile)
     workspace = make_terra_workspace(tier, token_provider, namespace, workspace_name)
     candidate = RawlsWorkspaceSource(workspace)
     tables = run_comparison(reference, candidate, profile)

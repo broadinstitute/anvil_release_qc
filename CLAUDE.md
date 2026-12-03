@@ -25,7 +25,10 @@ prod billing defaults), `auth` (ADC per tier + Sam-resolved Terra user, logged),
 **`load-release-table`** ([`docs/release_table.md`](docs/release_table.md); **local-only** — no WDL, because
 the Terra workspace's VPC Service Controls perimeter blocks the Sheets API) builds a release's `anvil<N>_qc` data table from the release-tracking Google Sheet (rows with
 `Anvil<N>` = 1, via pyops `GoogleSheets` + `upload_metadata_with_batch_upsert`), plus an `anvil<N>_qc_set`
-table grouping those rows into sets of at most 150 (`--set-batch-size`) for batch launches.
+table grouping those rows into sets of at most 150 (`--set-batch-size`) for batch launches. Opt-in
+`--with-sizes` also writes each snapshot's `total_table_count` / `total_row_count` / `largest_table_rows`
+(TDR → BigQuery `COUNT(*)`; `NA` + `size_note` when unreadable, never failing the load), so oversized
+datasets are visible before launching.
 
 The standalone `compare` (re-QC an existing workspace) and `compare-ingest` (`ADSW → TDR` ingestion
 completeness) commands and their WDLs were **removed** (2026-11, v0.3.7) — only the two export flows are
@@ -228,7 +231,9 @@ flow itself is specified in [`docs/export_import_flow.md`](docs/export_import_fl
   Sam-resolved Terra email before the `@`; bucket default `fc-secure-886bea29-8c4e-4568-920a-a8cfee18e659`,
   `azul_token_bucket` WDL input / `--azul-token-bucket`). Every `ade-qc` run — local or a Terra workflow
   (the pet SA resolves to its owner) — reads the running user's file; the batch runner checks the same
-  file. No token there ⇒ anonymous (open-access only); unreadable / near-expiry ⇒ exit 2. See
+  file. The token is read after the consent gate and only **controlled-access** snapshots require it
+  (missing / unreadable / near-expiry ⇒ exit 2); **open-access** runs fall back to anonymous Azul when it
+  is missing or unusable, so a stale token never stops them (`pipeline._azul_token_for_run`). See
   [`export_import_flow.md`](docs/export_import_flow.md) → Authentication and risk **R7**.
 - **Terra-user resolution** (`auth.resolve_tier_identity`): before any API call, resolve the active
   credentials to their **canonical Terra user** via Sam (`/api/users/v2/self`, which maps a Terra **pet

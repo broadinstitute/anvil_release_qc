@@ -56,8 +56,9 @@ anvil-release-qc tdr-qc --snapshot-id <tdr-snapshot-id> --tier prod --verify-aut
 | Code | Meaning |
 |---|---|
 | `0` | QC PASS |
-| `1` | QC failure |
-| `2` | safety abort (a controlled snapshot without the opt-in, an Azul reindex in progress, an expiring Azul token) or a preflight/config failure; usually retryable once the cause is fixed |
+| `1` | QC failure: the workspace does not match the snapshot |
+| `2` | not run: safety abort (a controlled snapshot without the opt-in, an Azul reindex in progress, a controlled-access snapshot whose token is missing, unreadable, or has < 10 min left) or a preflight/config failure; usually retryable once the cause is fixed |
+| `3` | did not finish: the export or import failed or timed out, or a service call errored; no QC verdict. The report's `Overall QC — DID NOT FINISH` line gives the error, and the detailed log the traceback |
 
 How to read the report: [overview.md](overview.md#reading-the-report). Errors and their fixes:
 [operator_onboarding.md](operator_onboarding.md#troubleshooting--what-the-friendly-errors-mean).
