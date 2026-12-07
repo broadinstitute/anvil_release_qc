@@ -10,9 +10,13 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from typing import Optional
 
 from google.cloud import bigquery
 from ops_utils.terra_util import TerraWorkspace
+
+from anvil_release_qc.bigquery import table_row_counts
+from anvil_release_qc.compare.profile import ComparisonProfile
 
 
 @dataclass(frozen=True)
@@ -21,12 +25,13 @@ class TableShape:
 
     On the AW (Rawls) side every attribute present is non-empty (Terra drops empty source columns on
     import), so ``nonempty_columns == total_columns`` there. On the TDR snapshot (BigQuery) side,
-    ``nonempty_columns`` excludes all-null / all-empty-array columns -- the baseline the import keeps.
+    ``nonempty_columns`` excludes all-null / all-empty-array columns -- the baseline the import keeps --
+    and is ``None`` for a table the comparison does not compare (its columns are not measured).
     """
 
     row_count: int
     total_columns: int
-    nonempty_columns: int
+    nonempty_columns: Optional[int]
 
 
 class TabularDataSource(ABC):
@@ -65,12 +70,25 @@ def build_nonempty_query(
 
 
 class BigQuerySnapshotSource(TabularDataSource):
-    """Reads the TDR snapshot's tables from BigQuery (the reference / source of truth)."""
+    """Reads the TDR snapshot's tables from BigQuery (the reference / source of truth).
 
-    def __init__(self, client: bigquery.Client, project: str, dataset: str) -> None:
+    Row counts come from one cheap ``COUNT(*)`` query. The costly per-column non-empty scan (it reads
+    every value of every column) runs only for tables ``profile`` compares -- not for excluded, empty,
+    or over-the-import-limit tables, which are the largest and are discarded by the engine anyway. The
+    scans are submitted together and run concurrently in BigQuery.
+    """
+
+    def __init__(
+        self,
+        client: bigquery.Client,
+        project: str,
+        dataset: str,
+        profile: Optional[ComparisonProfile] = None,
+    ) -> None:
         self.client = client
         self.project = project
         self.dataset = dataset
+        self.profile = profile or ComparisonProfile()
         self.label = f"TDR snapshot BigQuery {project}.{dataset}"
 
     def _columns(self) -> dict[str, list[tuple[str, str]]]:
@@ -85,13 +103,22 @@ class BigQuerySnapshotSource(TabularDataSource):
         return out
 
     def table_inventory(self) -> dict[str, TableShape]:
+        columns = self._columns()
+        rows = table_row_counts(self.client, self.project, self.dataset, columns)
+        # Submit every scan first (client.query starts the job and returns), then collect the results.
+        scans = {
+            table: self.client.query(build_nonempty_query(self.project, self.dataset, table, cols))
+            for table, cols in columns.items()
+            if self.profile.compares_reference_table(table, rows.get(table, 0))
+        }
         inventory: dict[str, TableShape] = {}
-        for table, columns in self._columns().items():
-            sql = build_nonempty_query(self.project, self.dataset, table, columns)
-            row = next(iter(self.client.query(sql).result()))
-            nonempty = sum(1 for i in range(len(columns)) if (row[f"c{i}"] or 0) > 0)
+        for table, cols in columns.items():
+            nonempty: Optional[int] = None
+            if table in scans:
+                row = next(iter(scans[table].result()))
+                nonempty = sum(1 for i in range(len(cols)) if (row[f"c{i}"] or 0) > 0)
             inventory[table] = TableShape(
-                row_count=row["row_count"], total_columns=len(columns), nonempty_columns=nonempty
+                row_count=rows.get(table, 0), total_columns=len(cols), nonempty_columns=nonempty
             )
         return inventory
 

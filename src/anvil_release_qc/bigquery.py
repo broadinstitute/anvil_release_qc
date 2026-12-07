@@ -9,7 +9,7 @@ See docs/export_import_flow.md section 1.
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 
 from google.auth.credentials import Credentials
@@ -113,6 +113,49 @@ def resolve_dataset_id(
     return dataset_id
 
 
+def table_row_counts(
+    client: bigquery.Client, bq_project: str, bq_dataset: str, tables: Iterable[str]
+) -> dict[str, int]:
+    """Row count per table, in one query. ``COUNT(*)`` does not scan column values (cheap even on huge
+    tables/views). Table identifiers cannot be parameterized; they come from TDR (trusted) and are
+    backtick-quoted, like ``resolve_dataset_id``."""
+    tables = list(tables)
+    if not tables:
+        return {}
+    row_query = " UNION ALL ".join(
+        f"SELECT '{table}' AS t, COUNT(*) AS n FROM `{bq_project}.{bq_dataset}.{table}`"
+        for table in tables
+    )
+    return {row.t: row.n for row in client.query(row_query).result()}
+
+
+def snapshot_table_sizes(
+    client: bigquery.Client,
+    bq_project: str,
+    bq_dataset: str,
+    *,
+    ignore_tables: Collection[str] = (),
+) -> dict[str, tuple[int, int]]:
+    """``{table: (schema column count, row count)}`` for a snapshot's BigQuery dataset.
+
+    Two cheap queries that scan no column values: one ``INFORMATION_SCHEMA.COLUMNS`` and one ``COUNT(*)``
+    per table (``table_row_counts``). Tables in ``ignore_tables`` are left out.
+    """
+    ignore = set(ignore_tables)
+    col_query = (
+        f"SELECT table_name, COUNT(*) AS n_cols "
+        f"FROM `{bq_project}.{bq_dataset}`.INFORMATION_SCHEMA.COLUMNS "
+        f"GROUP BY table_name"
+    )
+    columns = {
+        row.table_name: row.n_cols
+        for row in client.query(col_query).result()
+        if row.table_name not in ignore
+    }
+    rows = table_row_counts(client, bq_project, bq_dataset, columns)
+    return {table: (n_cols, rows.get(table, 0)) for table, n_cols in columns.items()}
+
+
 def snapshot_data_volume(
     credentials: Credentials,
     bq_project: str,
@@ -140,34 +183,13 @@ def snapshot_data_volume(
     available even if a later export/import times out or errors. Billed to ``billing_google_project_id``.
     """
     client = bigquery.Client(project=billing_google_project_id, credentials=credentials)
-    ignore = set(ignore_tables)
-    # 1. Tables + schema column counts (one cheap INFORMATION_SCHEMA query).
-    col_query = (
-        f"SELECT table_name, COUNT(*) AS n_cols "
-        f"FROM `{bq_project}.{bq_dataset}`.INFORMATION_SCHEMA.COLUMNS "
-        f"GROUP BY table_name"
-    )
-    columns = {
-        row.table_name: row.n_cols
-        for row in client.query(col_query).result()
-        if row.table_name not in ignore
-    }
-    if not columns:
-        return DataVolume(0, 0, 0)
-    # 2. Row counts per table in one query. COUNT(*) does not scan column values (cheap even on huge
-    #    tables/views). Table identifiers cannot be parameterized; they come from TDR (trusted) and are
-    #    backtick-quoted, like resolve_dataset_id.
-    row_query = " UNION ALL ".join(
-        f"SELECT '{table}' AS t, COUNT(*) AS n FROM `{bq_project}.{bq_dataset}.{table}`"
-        for table in columns
-    )
-    rows = {row.t: row.n for row in client.query(row_query).result()}
+    sizes = snapshot_table_sizes(client, bq_project, bq_dataset, ignore_tables=ignore_tables)
     # Non-empty tables only (empty tables are not imported into the workspace).
-    nonempty = {table: columns[table] for table in columns if rows.get(table, 0) > 0}
+    nonempty = {table: shape for table, shape in sizes.items() if shape[1] > 0}
     volume = DataVolume(
         total_table_count=len(nonempty),
-        total_row_count=sum(rows[table] for table in nonempty),
-        total_value_count=sum(rows[table] * nonempty[table] for table in nonempty),
+        total_row_count=sum(n_rows for _, n_rows in nonempty.values()),
+        total_value_count=sum(n_cols * n_rows for n_cols, n_rows in nonempty.values()),
     )
     logger.info("%s", volume.summary_line())
     return volume

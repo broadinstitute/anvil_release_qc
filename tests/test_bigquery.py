@@ -215,3 +215,57 @@ def test_check_bigquery_access_wraps_backend_error_with_guidance(monkeypatch):
     msg = str(excinfo.value)
     assert "anvil-developer-work" in msg  # names the offending project
     assert "Google Project ID" in msg  # points at the Terra Workspace Google Project ID fix
+
+
+class _RecordingClient(_InventoryFakeClient):
+    def __init__(self, fixture):
+        super().__init__(fixture)
+        self.queries: list[str] = []
+
+    def query(self, sql):
+        self.queries.append(sql)
+        return super().query(sql)
+
+
+def test_snapshot_source_scans_only_compared_tables():
+    """The per-column scan reads every value, so it must skip tables the comparison discards:
+    excluded (system / never-imported), empty, and over-the-import-limit tables."""
+    fixture = {
+        "anvil_donor": (10, 4000),
+        "huge_table": (30, 2_000_000),  # > 350,000 rows -> skipped by the comparison
+        "file_inventory": (12, 900_000),  # never imported
+        "datarepo_row_ids": (1, 9000),  # TDR system table
+        "empty_table": (6, 0),
+    }
+    client = _RecordingClient(fixture)
+    inventory = BigQuerySnapshotSource(client, "proj", "ds").table_inventory()
+
+    scanned = {
+        re.search(r"FROM `[^`]+`", q).group(0)[6:-1].split(".")[-1]
+        for q in client.queries
+        if "row_count" in q
+    }
+    assert scanned == {"anvil_donor"}
+    # Every table still reports its row count (the engine names skipped tables with their size)...
+    assert inventory["huge_table"].row_count == 2_000_000
+    assert inventory["huge_table"].nonempty_columns is None  # ...but its columns were not measured
+    assert inventory["anvil_donor"].nonempty_columns == 10
+
+    report = compare_inventories(
+        inventory,
+        {"anvil_donor": TableShape(row_count=4000, total_columns=11, nonempty_columns=11)},
+        ComparisonProfile(),
+        reference_label="TDR",
+        candidate_label="AW",
+    )
+    assert report.passed
+    assert report.too_large_tables == {"huge_table": 2_000_000}
+
+
+def test_engine_fails_closed_on_an_unmeasured_compared_table():
+    ref = {"t": TableShape(row_count=5, total_columns=3, nonempty_columns=None)}
+    cand = {"t": TableShape(row_count=5, total_columns=3, nonempty_columns=3)}
+    report = compare_inventories(
+        ref, cand, ComparisonProfile(), reference_label="r", candidate_label="c"
+    )
+    assert not report.passed

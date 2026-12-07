@@ -26,7 +26,7 @@ workflow AnvilDataExplorerQc {
         Boolean allow_controlled_access = false
         Boolean keep_workspace = false
         String azul_token_bucket = "fc-secure-886bea29-8c4e-4568-920a-a8cfee18e659"
-        String docker = "us-central1-docker.pkg.dev/operations-portal-427515/anvil-qc/anvil-release-qc:0.5.0"
+        String docker = "us-central1-docker.pkg.dev/operations-portal-427515/anvil-qc/anvil-release-qc:0.6.0"
     }
 
     call anvil_data_explorer_qc {
@@ -91,7 +91,8 @@ task anvil_data_explorer_qc {
         # submitter's Azul token in azul_token_bucket.
         # The pipeline logs to stderr; capture the exit code without failing the task. 0 = PASS,
         # 1 = QC failure, 2 = safety abort (e.g. a controlled snapshot without the opt-in) or a
-        # preflight failure (e.g. a misconfigured billing_google_project_id).
+        # preflight failure (e.g. a misconfigured billing_google_project_id), 3 = did not finish (the
+        # export/import failed or timed out).
         set +e
         anvil-release-qc ade-qc \
             --billing-project "~{billing_project}" \
@@ -109,7 +110,8 @@ task anvil_data_explorer_qc {
 
         # The pipeline logs the QC report into the detailed log; extract it as a clean report output,
         # then append the end-of-run stage-timing summary line (minutes) so it rides with the report.
-        # Stop at the first "Overall QC" so the report is extracted exactly once.
+        # Stop at the first "Overall QC" so the report is extracted exactly once. A run with no verdict
+        # (exit 2 or 3) logs a one-line "Overall QC — NOT RUN / DID NOT FINISH" report with the reason.
         sed -n '/QC report:/,/Overall QC/{p;/Overall QC/q;}' detailed_log.txt > qc_report.txt || true
         TIMINGS="$(grep -F 'Stage timings (minutes)' detailed_log.txt | tail -1 || true)"
         if [ -n "$TIMINGS" ]; then echo "$TIMINGS" >> qc_report.txt; fi
@@ -143,7 +145,8 @@ task anvil_data_explorer_qc {
         File ade_qc_report = "qc_report.txt"
         File ade_detailed_log = "detailed_log.txt"
         Boolean ade_qc_passed = read_int("qc_exit_code.txt") == 0
-        # 0 = PASS, 1 = QC failure, 2 = safety abort or preflight failure (read by qc-batch-runner).
+        # 0 = PASS, 1 = QC failure, 2 = not run (safety abort or preflight failure), 3 = did not
+        # finish (export/import failed or timed out; no verdict). Read by qc-batch-runner.
         Int ade_qc_exit_code = read_int("qc_exit_code.txt")
         # The created Analysis Workspace (namespace/name); empty if none was created (dry run /
         # pre-import failure). Present even on a failed import (the retained workspace exists).

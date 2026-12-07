@@ -137,9 +137,10 @@ keys are no longer used and can be deleted.)
 `gs://<azul_token_bucket>/azul_token/<username>.txt`, where `<username>` is that person's Terra email
 before the `@` (resolved via Sam from the workflow's pet service account — e.g. `samn@broadinstitute.org`
 → `azul_token/samn.txt`). `azul_token_bucket` defaults to `fc-secure-886bea29-8c4e-4568-920a-a8cfee18e659`
-(a secure Terra workspace bucket). `anvil-release-qc azul-login` uploads your token there. No token at
-that path ⇒ Azul is called anonymously (open-access only); a token that can't be read or has < 10 min left
-aborts the run with exit code **2** (retryable).
+(a secure Terra workspace bucket). `anvil-release-qc azul-login` uploads your token there. Only
+controlled-access snapshots need it: for those, a missing token, one that can't be read, or one with
+< 10 min left aborts the run with exit code **2** (retryable). Open-access snapshots call Azul
+anonymously when the token is missing or unusable.
 
 These files are Terra **method-config** exports, so values use Terra's serialization: attribute
 references and Boolean/numeric **expressions** appear as `"${…}"` strings — e.g.
@@ -174,7 +175,7 @@ explicit, default-off opt-in. To QC a controlled-access snapshot:
    and logs a controlled-access audit `WARNING`.
 
 **Batch + token timing:** the token is used only at each run's *early manifest step* (the long import
-runs on the auto-refreshing ADC), and each run pre-checks ≥10 min remaining. So launch the data-table
+runs on the auto-refreshing ADC), and each controlled-access run pre-checks ≥10 min remaining. So launch the data-table
 rows **together, soon after minting the token** (e.g. ~5 at a time) and one fresh token covers the
 batch. The token is never a workflow input, so it never appears in submission metadata.
 
@@ -188,8 +189,8 @@ each to the data-table column of the same name.
 | Output | Meaning |
 |---|---|
 | `<prefix>_qc_passed` (Boolean) | the headline result — **sort/filter this column** in your data table to find failures |
-| `<prefix>_qc_exit_code` (Int) | `0` = PASS, `1` = QC failure, `2` = safety abort (e.g. a controlled snapshot without the opt-in, an Azul reindex, an expiring token) **or a preflight/config failure** (e.g. a misconfigured `billing_google_project_id`). `qc-batch-runner` reads it to classify each run |
-| `<prefix>_qc_report` (File) | the human-readable comparison report (ends with the stage-timing summary line) |
+| `<prefix>_qc_exit_code` (Int) | `0` = PASS, `1` = QC failure (the workspace does not match the snapshot), `2` = not run: safety abort (e.g. a controlled snapshot without the opt-in, an Azul reindex, a controlled snapshot whose token is missing or expiring) **or a preflight/config failure** (e.g. a misconfigured `billing_google_project_id`), `3` = did not finish: the export/import failed or timed out, or a service call errored (no QC verdict). `qc-batch-runner` reads it to classify each run |
+| `<prefix>_qc_report` (File) | the human-readable comparison report (ends with the stage-timing summary line); for exit codes 2 and 3, an `Overall QC — NOT RUN` / `DID NOT FINISH` line with the reason instead |
 | `<prefix>_detailed_log` (File) | the full redacted request/response log |
 
 **Run timing and data volume** are no longer WDL outputs (so they are not written to the data table). The

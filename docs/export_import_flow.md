@@ -78,9 +78,11 @@ Two **distinct** credentials are needed — a single token does *not* satisfy ev
 **`azul-login` helper + pre-run gate.** `anvil-release-qc azul-login --tier <t>` opens the Azul Swagger
 UI, you sign in and copy the token, and it is validated via Google `tokeninfo` (**the same check Azul
 runs** — `azp`, account email, expiry) and uploaded to `gs://<azul_token_bucket>/azul_token/<username>.txt`
-(`<username>` = your Terra email before the `@`). Before each run the pipeline reads the running user's
-file, re-validates the token, and **fails fast** (exit 2) if it is unreadable, wrong-client, or near
-expiry (telling you to re-run `azul-login`). The expected `azp` comes from `azul_oauth2_client_id` or
+(`<username>` = your Terra email before the `@`). Each run reads the running user's file after the
+consent gate. For a **controlled-access** snapshot it re-validates the token and **fails fast** (exit 2)
+if it is missing, unreadable, wrong-client, or near expiry (telling you to re-run `azul-login`). For an
+**open-access** snapshot a missing or unusable token is logged and Azul is called anonymously, so a
+stale token left in the bucket never stops runs that don't need it. The expected `azp` comes from `azul_oauth2_client_id` or
 is auto-discovered from Azul's served `swagger-initializer.js` (so prod's id need not be hardcoded).
 One login (~hourly) covers a large batch, since one token can launch many concurrent pipelines.
 

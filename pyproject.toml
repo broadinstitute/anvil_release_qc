@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "anvil-release-qc"
-version = "0.5.0"
+version = "0.6.0"
 description = "Processes and tools for AnVIL Data Release quality control"
 readme = "README.md"
 requires-python = ">=3.13"

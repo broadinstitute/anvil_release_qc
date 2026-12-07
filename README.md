@@ -64,7 +64,12 @@ at a time.
 ```bash
 anvil-release-qc load-release-table --release 16 --dry-run   # read the sheet and log the counts; upload nothing
 anvil-release-qc load-release-table --release 16             # write anvil16_qc and anvil16_qc_set
+anvil-release-qc load-release-table --release 16 --with-sizes   # also write each snapshot's size
 ```
+
+`--with-sizes` adds `total_table_count`, `total_row_count` and `largest_table_rows` columns (`NA`, with
+the reason in `size_note`, for any snapshot you can't read). Sort on them before launching to spot
+datasets too large to import. It needs BigQuery job access in `terra-ec38e08d` and takes a few minutes.
 
 It only adds and updates rows, never deletes them, and fails without uploading anything if the sheet has
 a problem (no `anvil<N>` column, a selected row without a Snapshot UUID, a duplicate UUID). It runs only
@@ -94,10 +99,10 @@ expired), warns if it belongs to a different account from your Terra user, and u
 your Terra email before the `@`. Every `ade-qc` workflow you submit reads your token from there; you
 never paste it into Terra.
 
-The token lasts about **1 hour**. Each run uses it only in its first few minutes and refuses to start
-with less than 10 minutes left, so launch your `ade-qc` runs soon after uploading it. Without a token,
-`ade-qc` runs only on open-access datasets; with an expired one it stops with exit code 2. Rerun
-`azul-login` to refresh it.
+The token lasts about **1 hour**, and only **controlled-access** datasets need it. A controlled-access
+run uses it in its first few minutes and refuses to start with less than 10 minutes left (exit code 2),
+so launch your `ade-qc` runs soon after uploading it, and rerun `azul-login` to refresh it.
+Open-access runs never need the token: if it is missing or expired, they call Azul without it.
 
 ## 3. Run the QC workflows in Terra
 
@@ -128,10 +133,16 @@ workflow's inputs and outputs tabs.
 Each run writes its results to its row in `anvil<N>_qc`, in columns prefixed `ade_` or `tdr_`:
 
 - **`ade_qc_passed`** / **`tdr_qc_passed`**: sort or filter on this to find failures.
-- **`…_qc_exit_code`**: `0` pass, `1` QC failure, `2` stopped before the QC (a controlled snapshot
-  without the opt-in, an Azul reindex in progress, an expired Azul token, or a setup problem; usually
-  fine to rerun once fixed).
-- **`…_qc_report`**: the readable report ([how to read it](docs/overview.md#reading-the-report)).
+- **`…_qc_exit_code`**: why it passed or not.
+  - `0`: QC passed.
+  - `1`: QC failed: the workspace does not match the snapshot (the report says how).
+  - `2`: not run, stopped before the export (a controlled snapshot without the opt-in, an Azul reindex
+    in progress, a controlled snapshot without a usable Azul token, or a setup problem). Usually fine
+    to rerun once fixed.
+  - `3`: did not finish: the export or import failed or timed out, or a service call errored, so there
+    is no QC verdict. The report's last line gives the error.
+- **`…_qc_report`**: the readable report ([how to read it](docs/overview.md#reading-the-report)). For
+  exit codes 2 and 3 it is a single `Overall QC — NOT RUN` / `DID NOT FINISH` line with the reason.
 - **`…_detailed_log`**: the full request/response log.
 - **`…_workspace_namespace`** / **`…_workspace_name`**: the workspace the run created. It is **deleted
   when the QC passes** and **kept on a failure** for investigation; delete kept workspaces once you're
